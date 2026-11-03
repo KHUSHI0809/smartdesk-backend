@@ -1,0 +1,28 @@
+# secrets
+.env
+
+# model weights and engines (too large for git; see README for where to get them)
+models/*.pt
+models/*.engine
+models/*.onnx
+runs/
+
+# datasets
+datasets/
+
+# database
+data/*.db
+data/*.db-journal
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# os / editor
+.DS_Store
+.vscode/
+.idea/

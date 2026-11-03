@@ -1,0 +1,32 @@
+# Conda environment for SmartDesk.
+#
+# Create it with:
+#   conda env create -f environment.yml
+#   conda activate smartdesk
+#
+# This is the environment used for local development and for the Colab
+# training run. On the Jetson the Docker image is the environment of record;
+# if you prefer conda there instead of Docker, create this env but then
+# install the Jetson PyTorch wheel from NVIDIA rather than from pip, or
+# inference falls back to CPU.
+
+name: smartdesk
+
+channels:
+  - conda-forge
+  - defaults
+
+dependencies:
+  - python=3.10
+  - pip
+  - numpy=1.26.4
+  - pip:
+      - fastapi==0.115.6
+      - uvicorn[standard]==0.34.0
+      - python-multipart==0.0.20
+      - pydantic==2.10.4
+      - ultralytics==8.3.58
+      - opencv-python==4.10.0.84
+      - roboflow==1.1.50
+      - pytest==8.3.4
+      - httpx==0.28.1

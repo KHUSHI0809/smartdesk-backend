@@ -1,0 +1,24 @@
+# SmartDesk backend dependencies
+#
+# NOTE FOR JETSON: do not pip install torch / torchvision here. The Jetson
+# base image (ultralytics/ultralytics:latest-jetson-jetpack6) ships CUDA-enabled
+# builds of both. Installing them from PyPI pulls x86 wheels with no CUDA and
+# silently drops you to CPU inference.
+
+# --- API layer ---
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20       # required by FastAPI for file uploads
+pydantic==2.10.4
+
+# --- computer vision ---
+ultralytics==8.3.58            # YOLOv8 training, inference, TensorRT export
+opencv-python==4.10.0.84       # camera capture and annotation
+numpy==1.26.4                  # pinned <2.0 for ultralytics/torch compatibility
+
+# --- training only (not needed at runtime on the Jetson) ---
+roboflow==1.1.50               # dataset download
+
+# --- development ---
+pytest==8.3.4
+httpx==0.28.1                  # FastAPI TestClient dependency
