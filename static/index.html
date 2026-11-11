@@ -1,0 +1,922 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmartDesk</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --monitor-bg:      #16202b;
+  --monitor-panel:   #1e2b38;
+  --monitor-line:    #2b3b4c;
+  --monitor-text:    #e8eef4;
+  --monitor-muted:   #8ba0b4;
+
+  --log-bg:          #f4f1ec;
+  --log-panel:       #fffefb;
+  --log-line:        #ddd7cc;
+  --log-text:        #232a31;
+  --log-muted:       #6e7681;
+
+  --clear:           #3d9e6b;
+  --cluttered:       #d3952a;
+  --overloaded:      #cf4436;
+  --unknown:         #6b7c8d;
+
+  --sans: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body { height: 100%; }
+
+body {
+  font-family: var(--sans);
+  background: var(--monitor-bg);
+  color: var(--monitor-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- shell ---------- */
+
+.shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(360px, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100vh;
+}
+
+.topbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--monitor-line);
+  background: var(--monitor-bg);
+}
+
+.wordmark {
+  font-weight: 700;
+  font-size: 17px;
+  letter-spacing: -0.015em;
+}
+.wordmark span { color: var(--monitor-muted); font-weight: 400; }
+
+.link-out {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--monitor-muted);
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+}
+.link-out:hover { color: var(--monitor-text); border-bottom-color: var(--monitor-line); }
+
+.conn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--monitor-muted);
+  font-family: var(--mono);
+}
+.conn-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--unknown);
+}
+.conn[data-state="live"]  .conn-dot { background: var(--clear); }
+.conn[data-state="down"]  .conn-dot { background: var(--overloaded); }
+
+.modes { display: flex; border: 1px solid var(--monitor-line); border-radius: 3px; overflow: hidden; }
+.modes button {
+  font-family: var(--sans); font-size: 13px;
+  padding: 6px 14px; border: 0; cursor: pointer;
+  background: transparent; color: var(--monitor-muted);
+}
+.modes button[aria-pressed="true"] { background: var(--monitor-panel); color: var(--monitor-text); }
+.modes button:focus-visible { outline: 2px solid var(--clear); outline-offset: -2px; }
+
+/* ---------- monitor side ---------- */
+
+.monitor {
+  padding: 22px 24px 26px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.viewport {
+  position: relative;
+  background: #0d141c;
+  border: 1px solid var(--monitor-line);
+  border-radius: 3px;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.viewport img { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+.viewport-empty {
+  text-align: center;
+  padding: 32px;
+  color: var(--monitor-muted);
+  font-size: 14px;
+  line-height: 1.6;
+  max-width: 44ch;
+}
+.viewport-empty strong { display: block; color: var(--monitor-text); font-size: 15px; margin-bottom: 6px; font-weight: 600; }
+
+/* the state field: floods, so it reads from the back of a room */
+.state {
+  border-radius: 3px;
+  padding: 18px 20px;
+  background: var(--unknown);
+  color: #fff;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 16px;
+  transition: background-color 280ms ease;
+}
+.state[data-level="CLEAR"]      { background: var(--clear); }
+.state[data-level="CLUTTERED"]  { background: var(--cluttered); }
+.state[data-level="OVERLOADED"] { background: var(--overloaded); }
+.state[data-level="MISSING"]    { background: var(--overloaded); }
+
+.state-head {
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+.state-sub { font-size: 14px; opacity: 0.88; margin-top: 3px; }
+
+.state-count {
+  font-family: var(--mono);
+  font-size: 46px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.state-count small { display: block; font-size: 11px; font-family: var(--sans); opacity: 0.8; margin-top: 5px; text-align: right; }
+
+/* tally strip: discrete objects shown discretely, not as a dial */
+.tally { display: flex; flex-direction: column; gap: 7px; }
+.tally-marks { display: flex; gap: 3px; height: 26px; }
+.tally-mark {
+  flex: 1;
+  background: var(--monitor-panel);
+  border-radius: 1px;
+  position: relative;
+  transition: background-color 160ms ease;
+}
+.tally-mark.on { background: var(--clear); }
+.tally-mark.on.warn { background: var(--cluttered); }
+.tally-mark.on.crit { background: var(--overloaded); }
+.tally-mark.threshold::after {
+  content: '';
+  position: absolute; inset: -4px -1px -4px auto;
+  left: -2px; width: 1px;
+  background: var(--monitor-muted);
+}
+.tally-legend {
+  display: flex; justify-content: space-between;
+  font-family: var(--mono); font-size: 11px; color: var(--monitor-muted);
+}
+
+/* essential items */
+.items { display: flex; flex-direction: column; }
+.items-head {
+  font-size: 13px; color: var(--monitor-muted); margin-bottom: 10px;
+}
+.item {
+  display: grid;
+  grid-template-columns: 11px 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--monitor-line);
+}
+.item:last-child { border-bottom: 0; }
+.item-dot { width: 11px; height: 11px; border-radius: 50%; background: var(--unknown); }
+.item[data-state="PRESENT"] .item-dot { background: var(--clear); }
+.item[data-state="MISSING"] .item-dot { background: var(--overloaded); }
+.item-name { font-size: 15px; }
+.item-state { font-family: var(--mono); font-size: 12px; color: var(--monitor-muted); }
+.item[data-state="MISSING"] .item-state { color: var(--overloaded); }
+
+/* upload mode */
+.upload { display: none; flex-direction: column; gap: 14px; }
+.upload.on { display: flex; }
+.dropzone {
+  border: 1px dashed var(--monitor-line);
+  border-radius: 3px;
+  padding: 34px 20px;
+  text-align: center;
+  cursor: pointer;
+  color: var(--monitor-muted);
+  font-size: 14px;
+  line-height: 1.6;
+  background: var(--monitor-panel);
+}
+.dropzone:hover, .dropzone.over { border-color: var(--clear); color: var(--monitor-text); }
+.dropzone strong { display: block; color: var(--monitor-text); font-weight: 600; margin-bottom: 5px; }
+.dropzone input { display: none; }
+
+/* ---------- logbook side ---------- */
+
+.logbook {
+  background: var(--log-bg);
+  color: var(--log-text);
+  border-left: 1px solid var(--monitor-line);
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+
+.log-section { display: flex; flex-direction: column; min-height: 0; }
+
+.log-head {
+  display: flex; align-items: baseline; gap: 10px;
+  padding: 18px 22px 12px;
+  border-bottom: 1px solid var(--log-line);
+}
+.log-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.log-meta { font-family: var(--mono); font-size: 12px; color: var(--log-muted); margin-left: auto; }
+
+.log-list { overflow-y: auto; flex: 1; padding: 4px 0; }
+
+.entry {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 14px;
+  padding: 13px 22px;
+  border-bottom: 1px solid var(--log-line);
+  animation: enter 240ms ease both;
+}
+@keyframes enter { from { opacity: 0; transform: translateY(-5px); } }
+@media (prefers-reduced-motion: reduce) {
+  .entry { animation: none; }
+  .state { transition: none; }
+}
+
+.entry-time {
+  font-family: var(--mono); font-size: 12px; color: var(--log-muted);
+  padding-top: 2px; font-variant-numeric: tabular-nums;
+}
+.entry-body { min-width: 0; }
+.entry-msg { display: block; font-size: 14px; line-height: 1.45; }
+.entry-why { display: block; font-size: 12px; color: var(--log-muted); margin-top: 4px; font-family: var(--mono); }
+.entry[data-sev="critical"] .entry-msg { font-weight: 600; }
+.entry[data-sev="critical"] .entry-time { color: var(--overloaded); }
+
+.entry-mail {
+  display: inline-block; margin-left: 7px;
+  font-family: var(--mono); font-size: 10px;
+  color: var(--log-muted); border: 1px solid var(--log-line);
+  border-radius: 2px; padding: 1px 4px; vertical-align: 1px;
+}
+
+.log-empty { padding: 40px 22px; color: var(--log-muted); font-size: 14px; line-height: 1.6; }
+.log-empty strong { display: block; color: var(--log-text); font-weight: 600; margin-bottom: 5px; }
+
+/* stats strip */
+.stats {
+  display: grid; grid-template-columns: repeat(3, 1fr);
+  border-top: 1px solid var(--log-line);
+  background: var(--log-panel);
+}
+.stat { padding: 13px 16px; border-right: 1px solid var(--log-line); }
+.stat:last-child { border-right: 0; }
+.stat-n {
+  font-family: var(--mono); font-size: 21px; font-weight: 500;
+  font-variant-numeric: tabular-nums; line-height: 1.1;
+}
+.stat-l { font-size: 11px; color: var(--log-muted); margin-top: 3px; }
+
+/* settings */
+.settings { border-top: 1px solid var(--log-line); background: var(--log-panel); }
+.settings > summary {
+  padding: 13px 22px; cursor: pointer; font-size: 14px; font-weight: 600;
+  list-style: none; display: flex; align-items: center; gap: 8px;
+}
+.settings > summary::-webkit-details-marker { display: none; }
+.settings > summary::before {
+  content: '+'; font-family: var(--mono); color: var(--log-muted); font-weight: 400;
+}
+.settings[open] > summary::before { content: '\2013'; }
+.settings > summary:focus-visible { outline: 2px solid var(--clear); outline-offset: -2px; }
+
+.settings-body {
+  padding: 4px 22px 20px; display: flex; flex-direction: column; gap: 16px;
+  max-height: 46vh; overflow-y: auto;
+}
+
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > label { font-size: 13px; color: var(--log-muted); }
+.field-row { display: flex; align-items: center; gap: 12px; }
+.field input[type="range"] { flex: 1; accent-color: var(--clear); }
+.field-val { font-family: var(--mono); font-size: 14px; min-width: 2.5em; text-align: right; font-variant-numeric: tabular-nums; }
+
+.field input[type="text"] {
+  font-family: var(--sans); font-size: 14px; padding: 8px 10px;
+  border: 1px solid var(--log-line); border-radius: 2px;
+  background: #fff; color: var(--log-text);
+}
+.field input[type="text"]:focus-visible { outline: 2px solid var(--clear); outline-offset: -1px; }
+.field-hint { font-size: 12px; color: var(--log-muted); line-height: 1.5; }
+
+.toggle { display: flex; align-items: center; gap: 10px; font-size: 14px; cursor: pointer; }
+.toggle input { accent-color: var(--clear); width: 16px; height: 16px; }
+
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn {
+  font-family: var(--sans); font-size: 13px; font-weight: 500;
+  padding: 8px 14px; border-radius: 2px; cursor: pointer;
+  border: 1px solid var(--log-line); background: #fff; color: var(--log-text);
+}
+.btn:hover { border-color: var(--log-muted); }
+.btn:focus-visible { outline: 2px solid var(--clear); outline-offset: 1px; }
+.btn-primary { background: var(--log-text); color: var(--log-panel); border-color: var(--log-text); }
+.btn-primary:hover { opacity: 0.88; }
+
+.saved { font-size: 12px; color: var(--clear); opacity: 0; transition: opacity 180ms; align-self: center; }
+.saved.on { opacity: 1; }
+
+/* classes reference */
+.classlist {
+  font-family: var(--mono); font-size: 11px; color: var(--log-muted);
+  line-height: 1.7; word-break: break-word;
+}
+
+/* banner for backend down */
+.offline {
+  display: none;
+  grid-column: 1 / -1;
+  background: var(--overloaded); color: #fff;
+  padding: 10px 24px; font-size: 14px;
+}
+.offline.on { display: block; }
+.offline code { font-family: var(--mono); background: rgba(0,0,0,.2); padding: 1px 5px; border-radius: 2px; }
+
+@media (max-width: 980px) {
+  .shell { grid-template-columns: 1fr; grid-template-rows: auto auto minmax(0,1fr); height: auto; }
+  .logbook { border-left: 0; border-top: 1px solid var(--monitor-line); }
+  .log-list { max-height: 40vh; }
+  body { height: auto; }
+}
+
+@media (max-width: 560px) {
+  .topbar { gap: 12px; padding: 12px 16px; flex-wrap: wrap; }
+  .wordmark { font-size: 15px; }
+  .conn { order: 3; margin-left: auto; }
+  .link-out { order: 2; margin-left: 0; }
+  .modes { order: 4; }
+  .modes button { padding: 6px 12px; }
+  .monitor { padding: 16px; gap: 16px; }
+  .state { padding: 15px 16px; }
+  .state-head { font-size: 23px; }
+  .state-count { font-size: 36px; }
+  .log-head, .entry, .log-empty, .settings > summary, .settings-body { padding-left: 16px; padding-right: 16px; }
+  .stat { padding: 11px 13px; }
+}
+</style>
+</head>
+<body>
+
+<div class="shell">
+
+  <header class="topbar">
+    <div class="wordmark">SmartDesk <span>/ Jetson Orin</span></div>
+    <div class="conn" id="conn" data-state="wait">
+      <span class="conn-dot"></span><span id="conn-text">connecting</span>
+    </div>
+    <div class="modes" role="group" aria-label="Input source">
+      <button id="mode-live" aria-pressed="true">Live</button>
+      <button id="mode-upload" aria-pressed="false">Upload</button>
+    </div>
+    <a class="link-out" href="/docs" target="_blank" rel="noopener">API</a>
+  </header>
+
+  <div class="offline" id="offline">
+    Backend unreachable. Check the service is running and that <code id="offline-url">/</code> is correct.
+  </div>
+
+  <main class="monitor">
+
+    <div class="viewport" id="viewport">
+      <div class="viewport-empty" id="viewport-empty">
+        <strong>Waiting for the first frame</strong>
+        The camera starts streaming once the model is loaded. If this stays up,
+        check <code>/health</code> for the model and camera status.
+      </div>
+      <img id="feed" alt="Annotated camera view of the desk" hidden>
+    </div>
+
+    <section class="upload" id="upload">
+      <label class="dropzone" id="dropzone">
+        <strong>Drop a photo, or click to choose one</strong>
+        Runs the same model and the same rules as the live feed.
+        Upload a sequence to replay a scenario without a camera.
+        <input type="file" id="file" accept="image/*">
+      </label>
+    </section>
+
+    <section class="state" id="state" data-level="UNKNOWN">
+      <div>
+        <div class="state-head" id="state-head">Starting up</div>
+        <div class="state-sub" id="state-sub">Waiting for the first decision</div>
+      </div>
+      <div class="state-count">
+        <span id="state-n">0</span>
+        <small>objects</small>
+      </div>
+    </section>
+
+    <section class="tally">
+      <div class="tally-marks" id="tally" aria-hidden="true"></div>
+      <div class="tally-legend">
+        <span>0</span>
+        <span id="tally-warn">cluttered at 8</span>
+        <span id="tally-max">16</span>
+      </div>
+    </section>
+
+    <section class="items">
+      <div class="items-head">Essential items</div>
+      <div id="item-list"></div>
+    </section>
+
+  </main>
+
+  <aside class="logbook">
+
+    <div class="log-section">
+      <div class="log-head">
+        <h2 class="log-title">Alert log</h2>
+        <span class="log-meta" id="log-count"></span>
+      </div>
+      <div class="log-list" id="log-list">
+        <div class="log-empty">
+          <strong>No alerts yet</strong>
+          Decisions appear here as they happen, each with the evidence behind it.
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="stat-n" id="s-alerts">0</div><div class="stat-l">alerts total</div></div>
+        <div class="stat"><div class="stat-n" id="s-frames">0</div><div class="stat-l">frames seen</div></div>
+        <div class="stat"><div class="stat-n" id="s-avg">&ndash;</div><div class="stat-l">avg objects / hr</div></div>
+      </div>
+    </div>
+
+    <details class="settings" id="settings">
+      <summary>Settings</summary>
+      <div class="settings-body">
+
+        <div class="field">
+          <label for="warn">Cluttered above</label>
+          <div class="field-row">
+            <input type="range" id="warn" min="1" max="25" step="1">
+            <span class="field-val" id="warn-v">8</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="alert">Overloaded above</label>
+          <div class="field-row">
+            <input type="range" id="alert" min="1" max="30" step="1">
+            <span class="field-val" id="alert-v">11</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="conf">Confidence threshold</label>
+          <div class="field-row">
+            <input type="range" id="conf" min="0.1" max="0.9" step="0.05">
+            <span class="field-val" id="conf-v">0.50</span>
+          </div>
+          <div class="field-hint">Detections below this are shown in grey on the feed but never trigger a rule.</div>
+        </div>
+
+        <div class="field">
+          <label for="missing">Frames absent before an alert</label>
+          <div class="field-row">
+            <input type="range" id="missing" min="1" max="30" step="1">
+            <span class="field-val" id="missing-v">5</span>
+          </div>
+          <div class="field-hint">Higher values ignore longer occlusions, like a hand resting over the desk.</div>
+        </div>
+
+        <div class="field">
+          <label for="essential">Essential items</label>
+          <input type="text" id="essential" placeholder="Keys, Mobile phone, Wallet">
+          <div class="field-hint">
+            Comma separated. Names must match the model's classes exactly:
+            <span class="classlist" id="classlist">loading…</span>
+          </div>
+        </div>
+
+        <label class="toggle">
+          <input type="checkbox" id="email">
+          Send an email when an item goes missing
+        </label>
+
+        <div class="actions">
+          <button class="btn btn-primary" id="save">Save changes</button>
+          <button class="btn" id="reset">Reset detection state</button>
+          <button class="btn" id="export">Export log</button>
+          <span class="saved" id="saved">Saved</span>
+        </div>
+
+      </div>
+    </details>
+
+  </aside>
+
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  // Served from the backend, so same origin. Override with ?api=http://<jetson-ip>:8000
+  // to run this page from your laptop against a remote Jetson.
+  var API = new URLSearchParams(location.search).get('api') || '';
+  var $ = function (id) { return document.getElementById(id); };
+
+  document.getElementById('offline-url').textContent = API || location.origin;
+
+  var TALLY_MAX = 16;
+  var mode = 'live';
+  var failures = 0;
+  var lastAlertId = null;
+  var dirty = false;          // don't stomp sliders while the user is dragging
+  var thresholds = { warn: 8, alert: 11 };
+
+  // ---- helpers ----
+
+  function api(path, opts) {
+    return fetch(API + path, opts).then(function (r) {
+      if (!r.ok) throw new Error(r.status + ' ' + path);
+      return r;
+    });
+  }
+
+  function setConnection(state, text) {
+    var el = $('conn');
+    el.dataset.state = state;
+    $('conn-text').textContent = text;
+    $('offline').classList.toggle('on', state === 'down');
+  }
+
+  function clockOf(iso) {
+    var d = new Date(iso);
+    if (isNaN(d)) return '--:--';
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  }
+
+  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+
+  // ---- tally strip ----
+
+  (function buildTally() {
+    var strip = $('tally');
+    for (var i = 1; i <= TALLY_MAX; i++) {
+      var m = document.createElement('div');
+      m.className = 'tally-mark';
+      strip.appendChild(m);
+    }
+    $('tally-max').textContent = TALLY_MAX;
+  })();
+
+  function paintTally(count, level) {
+    var marks = $('tally').children;
+    var cls = level === 'OVERLOADED' ? 'crit' : (level === 'CLUTTERED' ? 'warn' : '');
+    for (var i = 0; i < marks.length; i++) {
+      var m = marks[i];
+      m.className = 'tally-mark' + (i < count ? ' on ' + cls : '');
+      if (i + 1 === thresholds.warn) m.className += ' threshold';
+    }
+  }
+
+  // ---- live feed ----
+
+  var feedTimer = null;
+
+  function startFeed() {
+    stopFeed();
+    feedTimer = setInterval(function () {
+      if (mode !== 'live') return;
+      var img = $('feed');
+      var next = new Image();
+      next.onload = function () {
+        img.src = next.src;
+        img.hidden = false;
+        $('viewport-empty').style.display = 'none';
+      };
+      next.src = API + '/frame?t=' + Date.now();
+    }, 350);
+  }
+
+  function stopFeed() { if (feedTimer) { clearInterval(feedTimer); feedTimer = null; } }
+
+  // ---- status ----
+
+  function renderStatus(s) {
+    var latest = s.latest || {};
+    var level = latest.clutter_level || s.clutter_level || 'UNKNOWN';
+    var count = latest.object_count != null ? latest.object_count : (s.object_count || 0);
+    var items = latest.items || s.items || {};
+
+    var missing = Object.keys(items).filter(function (k) { return items[k].state === 'MISSING'; });
+    var warming = latest.warming_up;
+
+    var field = $('state');
+    var head = $('state-head');
+    var sub = $('state-sub');
+
+    if (missing.length) {
+      field.dataset.level = 'MISSING';
+      head.textContent = missing.length === 1
+        ? 'Don’t forget your ' + missing[0].toLowerCase()
+        : 'Missing ' + missing.length + ' items';
+      sub.textContent = missing.join(', ') + ' last seen on the desk, now gone';
+    } else if (warming) {
+      field.dataset.level = 'UNKNOWN';
+      head.textContent = 'Getting its bearings';
+      sub.textContent = 'Learning what is normally on this desk';
+    } else if (level === 'OVERLOADED') {
+      field.dataset.level = level;
+      head.textContent = 'Desk is overloaded';
+      sub.textContent = 'Well past ' + thresholds.alert + ' objects';
+    } else if (level === 'CLUTTERED') {
+      field.dataset.level = level;
+      head.textContent = 'Desk is getting cluttered';
+      sub.textContent = 'Over the limit of ' + thresholds.warn + ' objects';
+    } else {
+      field.dataset.level = 'CLEAR';
+      head.textContent = 'Desk is clear';
+      sub.textContent = 'Everything essential is accounted for';
+    }
+
+    $('state-n').textContent = count;
+
+    var unc = latest.uncertain_count;
+    if (unc) sub.textContent += ' · ' + plural(unc, 'uncertain detection');
+
+    paintTally(count, level);
+    renderItems(items);
+  }
+
+  function renderItems(items) {
+    var list = $('item-list');
+    var names = Object.keys(items);
+
+    if (!names.length) {
+      list.innerHTML = '<div class="item"><span class="item-dot"></span>' +
+        '<span class="item-name">Nothing marked essential</span>' +
+        '<span class="item-state">add some in settings</span></div>';
+      return;
+    }
+
+    list.innerHTML = names.map(function (name) {
+      var it = items[name];
+      var label = it.state === 'PRESENT' ? 'on the desk'
+                : it.state === 'MISSING' ? 'gone'
+                : 'not seen yet';
+      return '<div class="item" data-state="' + it.state + '">' +
+             '<span class="item-dot"></span>' +
+             '<span class="item-name">' + escapeHtml(name) + '</span>' +
+             '<span class="item-state">' + label + '</span></div>';
+    }).join('');
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  // ---- alerts ----
+
+  function renderAlerts(alerts) {
+    var list = $('log-list');
+    $('log-count').textContent = alerts.length ? plural(alerts.length, 'entry').replace('entrys', 'entries') : '';
+
+    if (!alerts.length) {
+      list.innerHTML = '<div class="log-empty"><strong>No alerts yet</strong>' +
+        'Decisions appear here as they happen, each with the evidence behind it.</div>';
+      return;
+    }
+
+    var newest = alerts[0].id;
+    var isNew = lastAlertId !== null && newest !== lastAlertId;
+    lastAlertId = newest;
+
+    list.innerHTML = alerts.map(function (a, i) {
+      var why = a.alert_type === 'CLUTTER'
+        ? a.object_count + ' objects, limit ' + (a.evidence.warning_threshold != null ? a.evidence.warning_threshold : '?')
+        : 'absent ' + (a.evidence.absent_frames || '?') + ' frames, needs ' + (a.evidence.frames_required || '?');
+      var mail = a.email_sent ? '<span class="entry-mail">emailed</span>' : '';
+      var fresh = (isNew && i === 0) ? '' : ' style="animation:none"';
+      return '<div class="entry" data-sev="' + a.severity + '"' + fresh + '>' +
+             '<span class="entry-time">' + clockOf(a.timestamp) + '</span>' +
+             '<span class="entry-body"><span class="entry-msg">' + escapeHtml(a.message) + mail + '</span>' +
+             '<span class="entry-why">' + escapeHtml(why) + '</span></span></div>';
+    }).join('');
+  }
+
+  // ---- stats ----
+
+  function renderStats(s) {
+    $('s-alerts').textContent = s.total_alerts;
+    $('s-frames').textContent = s.total_frames > 9999
+      ? (s.total_frames / 1000).toFixed(1) + 'k'
+      : s.total_frames;
+    $('s-avg').textContent = s.avg_object_count_last_hour != null
+      ? s.avg_object_count_last_hour.toFixed(1)
+      : '–';
+  }
+
+  // ---- settings ----
+
+  function loadSettings() {
+    return api('/settings').then(function (r) { return r.json(); }).then(function (s) {
+      if (dirty) return;
+      thresholds.warn = s.clutter_warning_threshold;
+      thresholds.alert = s.clutter_alert_threshold;
+      $('warn').value = s.clutter_warning_threshold;
+      $('alert').value = s.clutter_alert_threshold;
+      $('conf').value = s.confidence_threshold;
+      $('missing').value = s.missing_frames_required;
+      $('essential').value = (s.essential_items || []).join(', ');
+      $('email').checked = !!s.email_enabled;
+      $('tally-warn').textContent = 'cluttered at ' + s.clutter_warning_threshold;
+      syncLabels();
+    });
+  }
+
+  function syncLabels() {
+    $('warn-v').textContent = $('warn').value;
+    $('alert-v').textContent = $('alert').value;
+    $('conf-v').textContent = Number($('conf').value).toFixed(2);
+    $('missing-v').textContent = $('missing').value;
+  }
+
+  ['warn', 'alert', 'conf', 'missing'].forEach(function (id) {
+    $(id).addEventListener('input', function () { dirty = true; syncLabels(); });
+  });
+  $('essential').addEventListener('input', function () { dirty = true; });
+
+  $('save').addEventListener('click', function () {
+    var body = {
+      clutter_warning_threshold: Number($('warn').value),
+      clutter_alert_threshold: Number($('alert').value),
+      confidence_threshold: Number($('conf').value),
+      missing_frames_required: Number($('missing').value),
+      essential_items: $('essential').value.split(',').map(function (s) { return s.trim(); }).filter(Boolean),
+      email_enabled: $('email').checked
+    };
+    if (body.clutter_alert_threshold < body.clutter_warning_threshold) {
+      alert('Overloaded has to be at least as high as cluttered.');
+      return;
+    }
+    api('/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }).then(function () {
+      dirty = false;
+      $('saved').classList.add('on');
+      setTimeout(function () { $('saved').classList.remove('on'); }, 1600);
+      return loadSettings();
+    }).catch(function () {
+      alert('Could not save. Is the backend still running?');
+    });
+  });
+
+  $('reset').addEventListener('click', function () {
+    api('/engine/reset', { method: 'POST' }).then(function () { lastAlertId = null; poll(); });
+  });
+
+  $('export').addEventListener('click', function () {
+    api('/alerts?limit=500').then(function (r) { return r.json(); }).then(function (d) {
+      var rows = [['time', 'type', 'severity', 'item', 'objects', 'message']];
+      d.alerts.forEach(function (a) {
+        rows.push([a.timestamp, a.alert_type, a.severity, a.item || '', a.object_count || '', a.message]);
+      });
+      var csv = rows.map(function (r) {
+        return r.map(function (c) { return '"' + String(c).replace(/"/g, '""') + '"'; }).join(',');
+      }).join('\n');
+      var url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'smartdesk-alerts.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+  });
+
+  // ---- modes ----
+
+  function setMode(next) {
+    mode = next;
+    $('mode-live').setAttribute('aria-pressed', String(next === 'live'));
+    $('mode-upload').setAttribute('aria-pressed', String(next === 'upload'));
+    $('upload').classList.toggle('on', next === 'upload');
+    if (next === 'live') startFeed(); else stopFeed();
+  }
+
+  $('mode-live').addEventListener('click', function () { setMode('live'); });
+  $('mode-upload').addEventListener('click', function () { setMode('upload'); });
+
+  // ---- upload ----
+
+  var dz = $('dropzone');
+  $('file').addEventListener('change', function (e) {
+    if (e.target.files[0]) sendImage(e.target.files[0]);
+  });
+  ['dragenter', 'dragover'].forEach(function (ev) {
+    dz.addEventListener(ev, function (e) { e.preventDefault(); dz.classList.add('over'); });
+  });
+  ['dragleave', 'drop'].forEach(function (ev) {
+    dz.addEventListener(ev, function (e) { e.preventDefault(); dz.classList.remove('over'); });
+  });
+  dz.addEventListener('drop', function (e) {
+    if (e.dataTransfer.files[0]) sendImage(e.dataTransfer.files[0]);
+  });
+
+  function sendImage(file) {
+    var fd = new FormData();
+    fd.append('file', file);
+    api('/analyze', { method: 'POST', body: fd })
+      .then(function (r) { return r.json(); })
+      .then(function () {
+        var img = $('feed');
+        img.src = API + '/frame?t=' + Date.now();
+        img.hidden = false;
+        $('viewport-empty').style.display = 'none';
+        poll();
+      })
+      .catch(function () { alert('That image could not be analysed. Is the model loaded? Check /health.'); });
+  }
+
+  // ---- health ----
+
+  function loadHealth() {
+    return api('/health').then(function (r) { return r.json(); }).then(function (h) {
+      var cl = $('classlist');
+      cl.textContent = (h.classes && h.classes.length)
+        ? h.classes.join(' · ')
+        : 'no model loaded, so no class names to match against';
+
+      if (!h.model_ready) {
+        setConnection('down', 'no model');
+        $('offline').classList.add('on');
+        $('offline').innerHTML = 'Model not loaded. ' + escapeHtml(h.model_error || '');
+        return false;
+      }
+      return true;
+    });
+  }
+
+  // ---- polling ----
+
+  function poll() {
+    Promise.all([
+      api('/status').then(function (r) { return r.json(); }),
+      api('/alerts?limit=60').then(function (r) { return r.json(); }),
+      api('/stats').then(function (r) { return r.json(); })
+    ]).then(function (res) {
+      failures = 0;
+      setConnection('live', 'live');
+      renderStatus(res[0]);
+      renderAlerts(res[1].alerts);
+      renderStats(res[2]);
+    }).catch(function () {
+      failures++;
+      if (failures > 2) setConnection('down', 'offline');
+    });
+  }
+
+  // ---- boot ----
+
+  loadHealth();
+  loadSettings();
+  poll();
+  startFeed();
+
+  setInterval(poll, 900);
+  setInterval(loadSettings, 8000);
+  setInterval(loadHealth, 15000);
+
+})();
+</script>
+</body>
+</html>

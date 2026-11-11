@@ -198,7 +198,14 @@ class DecisionEngine:
 
         alerts: List[Alert] = []
         clutter_level = self._evaluate_clutter(object_count, now, alerts)
-        warming_up = self._evaluate_items(counts_by_class, now, alerts)
+        self._evaluate_items(counts_by_class, now, alerts)
+
+        # "Warming up" means the engine has not yet seen enough frames to
+        # establish anything, not that some item happens to be absent. An
+        # essential item the user listed but never put on the desk stays
+        # UNKNOWN on its own row; it must not hold the whole UI in a
+        # calibrating state forever.
+        warming_up = len(self._buffer) < self.presence_frames_required
 
         return DecisionResult(
             timestamp=now,
@@ -260,9 +267,7 @@ class DecisionEngine:
 
     def _evaluate_items(
         self, counts_by_class: Dict[str, int], now: float, alerts: List[Alert]
-    ) -> bool:
-        warming_up = False
-
+    ) -> None:
         for name, status in self._items.items():
             seen = counts_by_class.get(name, 0) > 0
 
@@ -277,7 +282,6 @@ class DecisionEngine:
                         status.state = ItemState.PRESENT
                     else:
                         status.state = ItemState.UNKNOWN
-                        warming_up = True
                 else:
                     status.state = ItemState.PRESENT
             else:
@@ -287,7 +291,6 @@ class DecisionEngine:
                 if not status.established:
                     # Never seen it, so we cannot claim it went missing.
                     status.state = ItemState.UNKNOWN
-                    warming_up = True
                 elif status.absent_streak > self.missing_frames_required:
                     was_missing = status.state is ItemState.MISSING
                     status.state = ItemState.MISSING
@@ -311,8 +314,6 @@ class DecisionEngine:
                     # Established, briefly absent, not yet past the threshold.
                     # Hold the last known state instead of guessing.
                     status.state = ItemState.PRESENT
-
-        return warming_up
 
     # ---- cooldown helpers --------------------------------------------
 

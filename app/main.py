@@ -17,8 +17,11 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+from .config import BASE_DIR
 
 from .config import settings
 from .database import Database
@@ -271,6 +274,31 @@ def test_email(request: TestEmailRequest) -> JSONResponse:
         status_code=200 if sent else 502,
         content={"sent": sent, "error": notifier.last_error},
     )
+
+
+# ---- dashboard --------------------------------------------------------
+#
+# The frontend is a single static page served by this same service. Serving
+# it from the backend rather than a separate dev server means the dashboard
+# is same-origin with the API (no CORS to configure at demo time) and ships
+# inside the same Docker image, so there is one thing to start on the Jetson.
+
+STATIC_DIR = BASE_DIR / "static"
+
+if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def dashboard() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+else:  # pragma: no cover - only hit if the static folder is missing
+    @app.get("/", include_in_schema=False)
+    def dashboard_missing() -> Dict[str, str]:
+        return {
+            "detail": "Dashboard not found. Expected static/index.html.",
+            "api_docs": "/docs",
+        }
 
 
 if __name__ == "__main__":

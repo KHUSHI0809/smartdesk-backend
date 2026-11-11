@@ -48,6 +48,7 @@ RUN python3 -m pip install --no-cache-dir \
         pydantic==2.10.4
 
 COPY app/ ./app/
+COPY static/ ./static/
 COPY scripts/ ./scripts/
 COPY train/ ./train/
 

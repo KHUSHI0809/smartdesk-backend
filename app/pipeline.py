@@ -181,6 +181,7 @@ class Pipeline:
             color = (0, 0, 220)
             text = f"MISSING: {', '.join(missing)}"
         elif result.warming_up:
+            color = (120, 120, 120)  # neutral: no verdict yet, so don't imply one
             text = f"CALIBRATING  |  {result.object_count} objects"
         else:
             text = f"{result.clutter_level.value}  |  {result.object_count} objects"

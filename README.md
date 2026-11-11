@@ -13,8 +13,10 @@ SmartDesk watches a desk through a camera mounted on a Jetson Orin, detects the 
 - [What it does](#what-it-does)
 - [Architecture](#architecture)
 - [Decision logic](#decision-logic)
+- [The dashboard](#the-dashboard)
 - [Repository layout](#repository-layout)
 - [Quickstart on a laptop](#quickstart-on-a-laptop)
+- [Demo mode](#demo-mode)
 - [Training the model](#training-the-model)
 - [Running on the Jetson Orin](#running-on-the-jetson-orin)
 - [Docker image](#docker-image)
@@ -56,11 +58,18 @@ Both decisions are exposed over a REST API, logged to SQLite, and drawn onto the
             │  ┌──────────────── main.py (FastAPI) ────────────┘          │
             │  │  /health  /status  /frame  /analyze                      │
             │  │  /alerts  /stats   /settings                             │
+            │  │                                                          │
+            │  │  /  →  static/index.html  (the dashboard)                │
             └──┼──────────────────────────────────────────────────────────┘
                │  HTTP over the local network
                ▼
-       Dashboard on laptop (Week 3)
+         Browser on a laptop or phone
 ```
+
+The dashboard is served by the backend itself rather than from a separate
+dev server. That keeps it same-origin with the API, so there is no CORS to
+configure at demo time, and it ships inside the same Docker image: one
+thing to start on the Jetson instead of two.
 
 The decision layer (`rules.py`) has no dependency on the camera or the model. It takes a list of class labels and returns a decision. That separation is what makes it unit-testable without hardware, and `tests/test_rules.py` exercises every branch.
 
@@ -100,6 +109,46 @@ Three mechanisms, because detection on a real desk is noisy:
 
 ---
 
+## The dashboard
+
+Open `http://<jetson-ip>:8000/` once the service is running.
+
+The layout splits along what the two halves actually are. The left is an
+instrument panel: the live annotated feed, the current verdict in a colour
+field sized to be read from the back of a room, and the state of each
+essential item. The right is a logbook on paper: every decision the system
+made, newest first, each with the evidence that produced it.
+
+**Reading the state field.** It shows one verdict, in priority order: a
+missing essential item outranks clutter, because it is the more urgent
+thing. Green is clear, amber cluttered, red either overloaded or an item
+gone.
+
+**The tally strip** below it shows the object count as discrete marks
+rather than a dial, because the thing being measured is a count of
+discrete objects. The notch marks where the clutter threshold sits.
+
+**Settings** change thresholds and the essential-items list live, with no
+restart. The panel lists the loaded model's class names, since an
+essential item whose spelling does not match a class will silently never
+fire.
+
+**Upload mode** runs the same model and the same rules against a still
+image. Uploading a sequence replays a scenario without a camera, which is
+useful for testing the missing-item rule.
+
+The page is one self-contained file at `static/index.html`: no build step,
+no `node_modules`, nothing to install on the Jetson.
+
+To run the dashboard from your laptop against a remote Jetson instead of
+serving it from the device, append the API address:
+
+```
+file:///path/to/static/index.html?api=http://<jetson-ip>:8000
+```
+
+---
+
 ## Repository layout
 
 ```
@@ -111,15 +160,19 @@ smartdesk-backend/
 │   ├── rules.py        The decision engine. Both rules live here.
 │   ├── notifier.py     SMTP email on a background thread
 │   ├── pipeline.py     Camera worker thread, ties the pieces together
-│   └── main.py         FastAPI app and endpoints
+│   └── main.py         FastAPI app, endpoints, serves the dashboard
+├── static/
+│   └── index.html      The dashboard. One file, no build step.
 ├── train/
 │   ├── download_dataset.py   Pull Study Desk Items from Roboflow
 │   └── train.py              Fine-tune YOLOv8-nano, report metrics
 ├── scripts/
-│   └── export_tensorrt.py    Build the .engine (run on the Jetson)
+│   ├── export_tensorrt.py    Build the .engine (run on the Jetson)
+│   └── demo_mode.py          Run everything with a simulated desk
 ├── tests/
 │   ├── test_rules.py         Decision rules in isolation
-│   └── test_pipeline.py      End-to-end with a stubbed detector
+│   ├── test_pipeline.py      End-to-end with a stubbed detector
+│   └── test_frontend.py      Dashboard serving and warming-up behaviour
 ├── Dockerfile
 ├── requirements.txt
 ├── environment.yml
@@ -145,9 +198,29 @@ cp .env.example .env
 uvicorn app.main:app --reload --port 8000
 ```
 
-Open http://localhost:8000/docs for the interactive API.
+Open http://localhost:8000 for the dashboard, or `/docs` for the interactive API.
 
-Without a trained model the service still boots; `/health` reports `model_ready: false` and tells you what is missing. Once you have `models/best.pt`, restart and it loads.
+Without a trained model the service still boots; `/health` reports `model_ready: false` and the dashboard says so rather than sitting blank. Once you have `models/best.pt`, restart and it loads.
+
+---
+
+## Demo mode
+
+The Jetson with a camera is the real thing. This is for the times it is not
+to hand: building the dashboard before the hardware is set up, and as a
+fallback if the camera misbehaves in front of an audience.
+
+```bash
+python3 scripts/demo_mode.py
+```
+
+Then open http://localhost:8000.
+
+It swaps the detector for one that plays a scripted desk scenario: a clear
+desk fills up, crosses the clutter threshold, keys and phone arrive, the
+keys are taken, the desk is tidied. Everything downstream is real. The same
+decision rules run, the same rows are written to SQLite, the same alerts
+appear in the log. Only the detections are synthetic.
 
 ---
 
@@ -226,11 +299,18 @@ SMARTDESK_DEVICE=0
 
 ### 5. Verify
 
+Open `http://<jetson-ip>:8000/` from any machine on the same network. The
+dashboard should show the live feed with boxes drawn and a verdict in the
+state field.
+
+Check the class names the model actually loaded, because an essential item
+whose spelling does not match one will silently never fire:
+
 ```bash
 curl http://<jetson-ip>:8000/health
-curl http://<jetson-ip>:8000/status
-curl http://<jetson-ip>:8000/frame --output frame.jpg
 ```
+
+The dashboard also prints that list under Settings.
 
 ---
 
@@ -250,6 +330,7 @@ This base was chosen deliberately. The common Jetson failure is to start from a 
 
 | Method | Path | Description |
 |---|---|---|
+| `GET` | `/` | The dashboard |
 | `GET` | `/health` | Model and camera status, loaded class names |
 | `GET` | `/status` | Current clutter level, object count, per-item states, buffer fill |
 | `GET` | `/frame` | Latest annotated frame as JPEG |
@@ -302,7 +383,11 @@ Gmail requires an [App Password](https://myaccount.google.com/apppasswords), not
 pytest -v
 ```
 
-25 tests. `test_rules.py` covers both decision rules in isolation: state transitions, the uncertainty handling, cooldown behaviour, and runtime reconfiguration. `test_pipeline.py` runs the full path (frame → detections → rules → SQLite → alert row) against a stubbed detector, including the missing-keys demo scenario.
+30 tests.
+
+- `test_rules.py` covers both decision rules in isolation: state transitions, the uncertainty handling, cooldown behaviour, and runtime reconfiguration.
+- `test_pipeline.py` runs the full path (frame → detections → rules → SQLite → alert row) against a stubbed detector, including the missing-keys scenario.
+- `test_frontend.py` checks the dashboard is served, that every endpoint it calls exists, and that an essential item which never appears does not hold the interface in a calibrating state.
 
 They need no camera, no GPU, and no model weights, so they run on any laptop or in CI.
 
@@ -317,7 +402,9 @@ They need no camera, no GPU, and no model weights, so they run on any laptop or 
 | Inference is slow (~2 FPS) | Running on CPU | Set `SMARTDESK_DEVICE=0`, confirm `--runtime nvidia`, export to TensorRT |
 | `.engine` fails to load | Engine built on different hardware or TensorRT version | Re-run `export_tensorrt.py` on the Jetson itself |
 | Missing-item alert never fires | Item never reached `PRESENT` | Check the class name matches `/health` classes exactly, and that it is visible for 5 straight frames |
-| Alerts fire constantly | Threshold too low for your desk | Raise `SMARTDESK_CLUTTER_WARNING` via `PUT /settings` |
+| Alerts fire constantly | Threshold too low for your desk | Raise the cluttered threshold in the dashboard's Settings panel |
+| Dashboard says "offline" | Backend not reachable from the browser | Check the service is running and the IP is right; `--host 0.0.0.0` is already the default |
+| Dashboard loads but the feed stays blank | Camera not streaming | Check `/health` for `camera_running`; confirm `--device /dev/video0` was passed to `docker run` |
 | Email never arrives | Gmail blocking the login | Use an App Password; test with `POST /notifications/test` |
 
 ---
