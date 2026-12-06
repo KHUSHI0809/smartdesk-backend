@@ -16,6 +16,14 @@ ultralytics==8.3.58            # YOLOv8 training, inference, TensorRT export
 opencv-python==4.10.0.84       # camera capture and annotation
 numpy==1.26.4                  # pinned <2.0 for ultralytics/torch compatibility
 
+# --- project 2: recall and routine learning ---
+# Nothing. The routine model, the query catalog, the intent classifier and
+# the Ollama client are all written against the standard library: sqlite3,
+# json, urllib, dataclasses and zoneinfo. The proposal named pandas, but the
+# aggregation here is counting and bucketing, and pandas is a large
+# dependency to add to an edge device for arithmetic it is not needed for.
+# Ollama runs as a separate service on the Jetson host, not as a package.
+
 # --- training only (not needed at runtime on the Jetson) ---
 roboflow==1.1.50               # dataset download
 

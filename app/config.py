@@ -132,6 +132,79 @@ class Settings:
     email_from: str = field(default_factory=lambda: _env_str("SMARTDESK_EMAIL_FROM", ""))
     email_to: str = field(default_factory=lambda: _env_str("SMARTDESK_EMAIL_TO", ""))
 
+    # ---- project 2: presence intervals -------------------------------
+    # Debounce for interval logging, separate from the essential-item rule
+    # because intervals cover all 22 classes and the detector flickers.
+    interval_present_frames: int = field(
+        default_factory=lambda: _env_int("SMARTDESK_INTERVAL_PRESENT_FRAMES", 3)
+    )
+    interval_absent_frames: int = field(
+        default_factory=lambda: _env_int("SMARTDESK_INTERVAL_ABSENT_FRAMES", 5)
+    )
+
+    # ---- project 2: routine model ------------------------------------
+    # The hour-of-day model is built in local time, so set this or "9am"
+    # means 9am UTC. Inside Docker the default is almost never right.
+    timezone_name: str = field(
+        default_factory=lambda: _env_str("SMARTDESK_TIMEZONE", "UTC")
+    )
+    # An hour needs at least this much observed time to count at all; below
+    # it the hour is treated as missing data rather than an empty desk.
+    min_hour_coverage_seconds: float = field(
+        default_factory=lambda: _env_float("SMARTDESK_MIN_HOUR_COVERAGE", 600.0)
+    )
+    # Share of an observed hour an item must be present for that hour to
+    # count as "the item was there".
+    presence_fraction: float = field(
+        default_factory=lambda: _env_float("SMARTDESK_PRESENCE_FRACTION", 0.5)
+    )
+    # Observed day-hours behind a probability before it is called reliable.
+    routine_min_samples: int = field(
+        default_factory=lambda: _env_int("SMARTDESK_ROUTINE_MIN_SAMPLES", 5)
+    )
+    # Rebuild the model when the cache is older than this. No scheduler.
+    routine_cache_seconds: float = field(
+        default_factory=lambda: _env_float("SMARTDESK_ROUTINE_CACHE_SECONDS", 900.0)
+    )
+
+    # ---- project 2: deviation detection ------------------------------
+    deviation_min_probability: float = field(
+        default_factory=lambda: _env_float("SMARTDESK_DEVIATION_MIN_PROBABILITY", 0.7)
+    )
+    deviation_cooldown_seconds: float = field(
+        default_factory=lambda: _env_float("SMARTDESK_DEVIATION_COOLDOWN", 10800.0)
+    )
+    deviation_check_interval: float = field(
+        default_factory=lambda: _env_float("SMARTDESK_DEVIATION_CHECK_INTERVAL", 300.0)
+    )
+
+    # ---- project 2: language model -----------------------------------
+    # Ollama runs on the Jetson host, not in this container, so the container
+    # needs host networking (--network host) for localhost to resolve to it.
+    llm_enabled: bool = field(default_factory=lambda: _env_bool("SMARTDESK_LLM_ENABLED", True))
+    ollama_host: str = field(
+        default_factory=lambda: _env_str("SMARTDESK_OLLAMA_HOST", "http://localhost:11434")
+    )
+    ollama_model: str = field(
+        default_factory=lambda: _env_str("SMARTDESK_OLLAMA_MODEL", "llama3.2:3b")
+    )
+    ollama_timeout: float = field(
+        default_factory=lambda: _env_float("SMARTDESK_OLLAMA_TIMEOUT", 20.0)
+    )
+    # Below this, the system asks what was meant instead of guessing.
+    intent_confidence_threshold: float = field(
+        default_factory=lambda: _env_float("SMARTDESK_INTENT_CONFIDENCE", 0.6)
+    )
+    # A keyword match at or above this skips the model entirely, which keeps
+    # the common questions fast on a device that is also running detection.
+    keyword_shortcut_confidence: float = field(
+        default_factory=lambda: _env_float("SMARTDESK_KEYWORD_SHORTCUT", 0.85)
+    )
+    # Let the model reword the templated answer. Off means templates only.
+    llm_phrasing: bool = field(
+        default_factory=lambda: _env_bool("SMARTDESK_LLM_PHRASING", True)
+    )
+
     # ---- storage -----------------------------------------------------
     db_path: str = field(
         default_factory=lambda: _env_str("SMARTDESK_DB_PATH", str(DATA_DIR / "smartdesk.db"))
@@ -160,6 +233,15 @@ class Settings:
             "alert_cooldown_seconds": self.alert_cooldown_seconds,
             "email_enabled": self.email_enabled,
             "email_to": self.email_to,
+            # project 2
+            "timezone_name": self.timezone_name,
+            "routine_min_samples": self.routine_min_samples,
+            "presence_fraction": self.presence_fraction,
+            "deviation_min_probability": self.deviation_min_probability,
+            "llm_enabled": self.llm_enabled,
+            "ollama_model": self.ollama_model,
+            "intent_confidence_threshold": self.intent_confidence_threshold,
+            "llm_phrasing": self.llm_phrasing,
         }
 
 

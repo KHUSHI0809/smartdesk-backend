@@ -23,11 +23,17 @@ from pydantic import BaseModel, Field
 
 from .config import BASE_DIR
 
+from .answers import phrase
 from .config import settings
 from .database import Database
 from .detector import Detector
+from .deviation import DeviationDetector
+from .intervals import IntervalTracker
 from .notifier import EmailNotifier
+from .nlu import OllamaClient, QuestionUnderstander, clarification
 from .pipeline import Pipeline
+from .queries import INTENT_EXAMPLES, Intent, QueryCatalog
+from .routines import RoutineModel
 from .rules import DecisionEngine
 
 logging.basicConfig(
@@ -68,12 +74,56 @@ notifier = EmailNotifier(
     enabled=settings.email_enabled,
 )
 
+# ---- project 2 ------------------------------------------------------
+
+interval_tracker = IntervalTracker(
+    database=database,
+    present_frames=settings.interval_present_frames,
+    absent_frames=settings.interval_absent_frames,
+)
+
+routines = RoutineModel(
+    database=database,
+    timezone_name=settings.timezone_name,
+    frame_interval=settings.inference_interval,
+    min_coverage_seconds=settings.min_hour_coverage_seconds,
+    presence_fraction=settings.presence_fraction,
+    min_samples=settings.routine_min_samples,
+    cache_seconds=settings.routine_cache_seconds,
+)
+
+deviation_detector = DeviationDetector(
+    database=database,
+    routine_model=routines,
+    min_probability=settings.deviation_min_probability,
+    min_samples=settings.routine_min_samples,
+    cooldown_seconds=settings.deviation_cooldown_seconds,
+    min_hour_coverage=settings.min_hour_coverage_seconds,
+    check_interval=settings.deviation_check_interval,
+)
+
+ollama = OllamaClient(
+    host=settings.ollama_host,
+    model=settings.ollama_model,
+    timeout=settings.ollama_timeout,
+)
+
+understander = QuestionUnderstander(
+    client=ollama,
+    keyword_shortcut=settings.keyword_shortcut_confidence,
+    use_llm=settings.llm_enabled,
+)
+
+catalog = QueryCatalog(database=database, routine_model=routines)
+
 pipeline = Pipeline(
     settings=settings,
     detector=detector,
     engine=engine,
     database=database,
     notifier=notifier,
+    interval_tracker=interval_tracker,
+    deviation_detector=deviation_detector,
 )
 
 
@@ -81,6 +131,9 @@ pipeline = Pipeline(
 async def lifespan(app: FastAPI):
     logger.info("Starting SmartDesk backend")
     detector.load()
+    # Close intervals left open by a crash or power cut before new frames
+    # arrive, otherwise an item stays "present" across the gap.
+    interval_tracker.recover()
     if settings.camera_enabled:
         pipeline.start()
     else:
@@ -129,6 +182,10 @@ class SettingsPatch(BaseModel):
 class TestEmailRequest(BaseModel):
     subject: str = "SmartDesk test notification"
     body: str = "If you are reading this, SMTP is configured correctly."
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
 
 
 # ---- endpoints -------------------------------------------------------
@@ -274,6 +331,124 @@ def test_email(request: TestEmailRequest) -> JSONResponse:
         status_code=200 if sent else 502,
         content={"sent": sent, "error": notifier.last_error},
     )
+
+
+# ---- project 2: recall and routines ----------------------------------
+
+
+@app.post("/ask", tags=["recall"])
+def ask(request: AskRequest) -> Dict[str, Any]:
+    """
+    Answer a question about what the system has seen.
+
+    The language model classifies the question; it never writes a query. If
+    it is unreachable the keyword matcher's answer stands, and if neither is
+    confident enough the system says what it can answer instead of guessing.
+    """
+    known = database.known_items() or detector.class_names
+    understood = understander.understand(request.question, known)
+
+    if (
+        understood.intent is None
+        or understood.confidence < settings.intent_confidence_threshold
+    ):
+        return {
+            "understood": understood.to_dict(),
+            "answered": False,
+            "clarification": clarification(known),
+        }
+
+    result = catalog.run(
+        intent=understood.intent,
+        item=understood.item,
+        period_days=understood.period_days,
+    )
+    spoken = phrase(result, client=ollama, use_llm=settings.llm_phrasing)
+
+    return {
+        "understood": understood.to_dict(),
+        "answered": True,
+        "answer": spoken["answer"],
+        "phrasing": spoken["phrasing"],
+        "template_answer": spoken["template"],
+        "result": result.to_dict(),
+    }
+
+
+@app.get("/ask/examples", tags=["recall"])
+def ask_examples() -> Dict[str, Any]:
+    """What the system can be asked, for the chat panel's empty state."""
+    return {
+        "examples": list(INTENT_EXAMPLES.values()),
+        "intents": {i.value: INTENT_EXAMPLES[i] for i in Intent},
+        "known_items": database.known_items(),
+    }
+
+
+@app.get("/routine", tags=["routine"])
+def routine() -> Dict[str, Any]:
+    """The learned hour-of-day profile for every observed item."""
+    return routines.summary()
+
+
+@app.get("/routine/{item}", tags=["routine"])
+def routine_for(item: str) -> Dict[str, Any]:
+    """One item's learned profile, with today drawn against it."""
+    patterns = routines.for_item(item)
+    if not patterns:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No observations recorded for {item!r}.",
+        )
+    return {
+        "item": item,
+        "hours": [p.to_dict() for p in patterns],
+        "today": routines.today_fractions(item),
+        "current_hour": routines.local_hour_now(),
+        "coverage": routines.coverage(),
+    }
+
+
+@app.post("/routine/rebuild", tags=["routine"])
+def rebuild_routine() -> Dict[str, Any]:
+    """Force a rebuild rather than waiting for the cache to go stale."""
+    routines.build()
+    return {"rebuilt": True, "coverage": routines.coverage()}
+
+
+@app.get("/anomalies", tags=["routine"])
+def anomalies(limit: int = Query(default=50, ge=1, le=500)) -> Dict[str, Any]:
+    """Routine deviations, kept separate from the threshold alerts."""
+    return {"anomalies": database.recent_anomalies(limit=limit)}
+
+
+@app.get("/intervals/{item}", tags=["recall"])
+def intervals(item: str, days: int = Query(default=7, ge=1, le=365)) -> Dict[str, Any]:
+    """Raw presence intervals, the evidence behind the recall answers."""
+    import time as _time
+    since = _time.time() - days * 86400
+    return {
+        "item": item,
+        "days": days,
+        "intervals": database.intervals_for_item(item, since_epoch=since),
+    }
+
+
+@app.get("/llm/status", tags=["system"])
+def llm_status() -> Dict[str, Any]:
+    """Whether the language model is reachable, and what happens if not."""
+    reachable = ollama.available() if settings.llm_enabled else False
+    return {
+        "enabled": settings.llm_enabled,
+        "reachable": reachable,
+        "host": settings.ollama_host,
+        "model": settings.ollama_model,
+        "last_error": ollama.last_error,
+        "fallback": (
+            "Keyword matching and templated answers are used when the model "
+            "is unavailable, so recall keeps working."
+        ),
+    }
 
 
 # ---- dashboard --------------------------------------------------------

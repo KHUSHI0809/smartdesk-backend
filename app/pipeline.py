@@ -35,7 +35,11 @@ class Pipeline:
         engine: DecisionEngine,
         database: Database,
         notifier: EmailNotifier,
+        interval_tracker=None,
+        deviation_detector=None,
     ) -> None:
+        self.interval_tracker = interval_tracker
+        self.deviation_detector = deviation_detector
         self.settings = settings
         self.detector = detector
         self.engine = engine
@@ -67,6 +71,13 @@ class Pipeline:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
+        # Close any interval still open, so a clean shutdown does not leave
+        # an item looking present forever.
+        if self.interval_tracker is not None:
+            try:
+                self.interval_tracker.flush(time.time())
+            except Exception:  # noqa: BLE001 - shutdown must not raise
+                logger.exception("Failed to flush open intervals")
         logger.info("Camera worker stopped")
 
     @property
@@ -116,6 +127,7 @@ class Pipeline:
         """Detect, decide, persist, notify. Also used by POST /analyze."""
         import cv2
 
+        now = time.time()
         confident, uncertain = self.detector.predict(frame)
         result = self.engine.evaluate(
             labels=[d.label for d in confident],
@@ -140,7 +152,27 @@ class Pipeline:
                 clutter_level=result.clutter_level.value,
                 detections=[d.to_dict() for d in confident],
                 inference_ms=self.detector.last_inference_ms,
+                epoch=now,
             )
+
+            # Project 2: presence intervals feed the routine model and every
+            # recall question. Tracked for all classes, not just essentials.
+            if self.interval_tracker is not None:
+                self.interval_tracker.update(
+                    [(d.label, d.confidence) for d in confident], now
+                )
+
+            # Project 2: the learned deviation check. Called every frame but
+            # throttled inside, so the expensive part runs every few minutes.
+            if self.deviation_detector is not None:
+                for deviation in self.deviation_detector.maybe_check(
+                    self.engine.essential_items, now
+                ):
+                    self.notifier.send_async(
+                        subject="SmartDesk: unusual for this time of day",
+                        body=deviation.message,
+                    )
+
             for alert in result.alerts:
                 alert_id = self.database.record_alert(
                     alert_type=alert.alert_type.value,
@@ -149,6 +181,7 @@ class Pipeline:
                     item=alert.item,
                     object_count=alert.object_count,
                     evidence=alert.evidence,
+                    epoch=now,
                 )
                 if alert.severity == "critical":
                     self.notifier.send_async(

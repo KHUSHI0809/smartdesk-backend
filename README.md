@@ -1,10 +1,19 @@
 # SmartDesk
 
-**AI-Powered Workspace Awareness System on NVIDIA Jetson Orin**
+**Workspace Awareness and Memory on NVIDIA Jetson Orin**
 
 Khushi Shah · UMBC · Computer Vision + AI
 
-SmartDesk watches a desk through a camera mounted on a Jetson Orin, detects the objects on it, and makes two decisions from those detections: whether the workspace has become too cluttered, and whether an item the user marked as essential has gone missing. It does not stop at bounding boxes; every frame produces a decision, and every decision is logged with the evidence behind it.
+SmartDesk watches a desk through a camera on a Jetson Orin and turns what it sees into decisions rather than bounding boxes.
+
+**Project 1** answered what is on the desk right now: it detects 22 desk-object classes, scores clutter against a threshold, and alerts when an item the user marked essential disappears.
+
+**Project 2** answers what the desk has been doing. It records how long each item spends on the desk, learns from that history when each one is normally there, raises an alert when a habit breaks, and lets the whole record be queried in plain English.
+
+```
+"When did I last have my keys?"
+→ Your keys were last on the desk 1d 5h ago, after sitting there for 19 minutes.
+```
 
 ---
 
@@ -13,6 +22,7 @@ SmartDesk watches a desk through a camera mounted on a Jetson Orin, detects the 
 - [What it does](#what-it-does)
 - [Architecture](#architecture)
 - [Decision logic](#decision-logic)
+- [Recall and routine learning](#recall-and-routine-learning)
 - [The dashboard](#the-dashboard)
 - [Repository layout](#repository-layout)
 - [Quickstart on a laptop](#quickstart-on-a-laptop)
@@ -109,6 +119,56 @@ Three mechanisms, because detection on a real desk is noisy:
 
 ---
 
+## Recall and routine learning
+
+### What gets stored
+
+Project 1 logged one row per inference pass. That is the right record of what the detector saw, and the wrong shape for asking questions: at five frames a second it is millions of rows a day, and "when did I last have my keys" becomes a scan.
+
+Project 2 adds **presence intervals**, one row per continuous stretch an item was on the desk. A day that produced 400,000 frame rows produces perhaps thirty intervals, and the recall questions read straight off them.
+
+Intervals are debounced separately from the essential-item rule, because they cover all 22 classes and the detector flickers. An item must be seen for three consecutive frames before an interval opens and missed for five before it closes, and the interval is back-dated to when the item was actually first and last seen rather than to when the streak completed.
+
+### The routine model
+
+For each item and each hour of the day, the model estimates how often that item is on the desk. Three things it gets right that a naive version would not:
+
+**Downtime is not absence.** An hour the Jetson spent switched off is missing data. Counting it as an empty desk would teach the model that your laptop disappears whenever you unplug the device. Coverage comes from the frame log, and an hour below the coverage floor is excluded from both numerator and denominator.
+
+**Coverage uses both count and span.** How many frames an hour holds says whether it was sampled enough to mean anything; how far apart the first and last are says how much of the hour those samples cover. Using the count alone breaks whenever the real capture rate differs from the configured one.
+
+**Local time, not UTC.** "My laptop is normally here by 9am" means 9am where you are. The container runs in UTC, so `SMARTDESK_TIMEZONE` must be set or every learned pattern shifts by your offset.
+
+Patterns are pooled across all days rather than split by weekday. Keying on (item, weekday, hour) sounds better but is not supportable: a month of logging gives four observations per weekday-hour cell, where pooling gives about thirty per hour. The per-weekday split is future work.
+
+The model is cached and rebuilt on demand when stale. There is no scheduler, which is one fewer dependency and one fewer thing to fail unattended.
+
+### Asking questions
+
+The language model classifies the question and nothing else. It never writes a query.
+
+```
+question → intent classification → validation → parameterized SQL → template → optional rephrasing
+```
+
+Five supported intents: `last_seen`, `presence_over_period`, `missing_frequency`, `clutter_summary`, `unusual_today`.
+
+Two layers run in order. A **keyword matcher** handles the phrasings people actually use, deterministically and instantly; when it is confident the model is never called at all, which keeps common questions fast on a device that is also running object detection. **Ollama** handles anything the matcher is unsure about.
+
+Whatever the model returns is validated against the allowed intents and the items actually observed. An invented intent is rejected. An item never seen is dropped. A string where a number belongs is ignored. A confidence out of range is clamped. If the result still does not clear `SMARTDESK_INTENT_CONFIDENCE`, the system says what it can answer rather than guessing.
+
+**Answers are templated first, then optionally reworded.** The template is built from the query result, so it is always true; the model is rephrasing a correct sentence, not deciding what is correct. If Ollama is unreachable, out of memory, or slow, the template is what the user sees and nothing breaks. `GET /llm/status` reports which path is live.
+
+### Routine deviation
+
+Project 1's rules were configured: you picked a number and the system fired when the count crossed it. This one is learned, so the same code behaves differently on different desks without anyone tuning it.
+
+An alert fires only when the item is normally present in this hour above `SMARTDESK_DEVIATION_MIN_PROBABILITY`, that probability rests on at least `SMARTDESK_ROUTINE_MIN_SAMPLES` observed day-hours, the current hour has real coverage, the item has not been seen at all this hour, and nothing fired for it within the cooldown.
+
+The coverage condition is what stops every alert firing at once after a reboot. The cooldown is what stops one genuine absence firing every five minutes.
+
+---
+
 ## The dashboard
 
 Open `http://<jetson-ip>:8000/` once the service is running.
@@ -160,6 +220,12 @@ smartdesk-backend/
 │   ├── rules.py        The decision engine. Both rules live here.
 │   ├── notifier.py     SMTP email on a background thread
 │   ├── pipeline.py     Camera worker thread, ties the pieces together
+│   ├── intervals.py    Debounced presence-interval tracking (project 2)
+│   ├── routines.py     Hour-of-day presence model with coverage (project 2)
+│   ├── deviation.py    The learned deviation decision (project 2)
+│   ├── queries.py      Five parameterized queries, the only SQL path (project 2)
+│   ├── nlu.py          Intent classification, validation, fallback (project 2)
+│   ├── answers.py      Templated answers, optional rephrasing (project 2)
 │   └── main.py         FastAPI app, endpoints, serves the dashboard
 ├── static/
 │   └── index.html      The dashboard. One file, no build step.
@@ -168,11 +234,16 @@ smartdesk-backend/
 │   └── train.py              Fine-tune YOLOv8-nano, report metrics
 ├── scripts/
 │   ├── export_tensorrt.py    Build the .engine (run on the Jetson)
-│   └── demo_mode.py          Run everything with a simulated desk
+│   ├── demo_mode.py          Run everything with a simulated desk
+│   └── seed_history.py       Synthetic history for development (project 2)
 ├── tests/
 │   ├── test_rules.py         Decision rules in isolation
 │   ├── test_pipeline.py      End-to-end with a stubbed detector
-│   └── test_frontend.py      Dashboard serving and warming-up behaviour
+│   ├── test_frontend.py      Dashboard serving and warming-up behaviour
+│   ├── test_intervals.py     Debounce, back-dating, crash recovery
+│   ├── test_routines.py      Coverage, timezone, reliability thresholds
+│   ├── test_nlu.py           The validation boundary and the fallback path
+│   └── test_queries.py       Query results, templates, deviation rule
 ├── Dockerfile
 ├── requirements.txt
 ├── environment.yml
@@ -201,6 +272,38 @@ uvicorn app.main:app --reload --port 8000
 Open http://localhost:8000 for the dashboard, or `/docs` for the interactive API.
 
 Without a trained model the service still boots; `/health` reports `model_ready: false` and the dashboard says so rather than sitting blank. Once you have `models/best.pt`, restart and it loads.
+
+---
+
+## Development without weeks of data
+
+The routine model cannot be built or tested until weeks of observations
+exist. `scripts/seed_history.py` fabricates a plausible history so the model,
+the queries and the dashboard can be developed before real data accumulates.
+
+```bash
+python3 scripts/seed_history.py --days 21 --db data/dev.db --timezone America/New_York
+```
+
+Then run against it, telling the service what each synthetic row stands for:
+
+```bash
+SMARTDESK_DB_PATH=data/dev.db \
+SMARTDESK_INFERENCE_INTERVAL=60 \
+SMARTDESK_TIMEZONE=America/New_York \
+SMARTDESK_CAMERA_ENABLED=false \
+uvicorn app.main:app --port 8000
+```
+
+The generated day has a shape: a laptop and mouse arrive in the morning and
+stay, keys and a phone come and go, a water bottle appears in the afternoon.
+Weekends are quieter, and random gaps simulate the device being switched off
+so the coverage logic is exercised rather than handed a perfect record.
+
+**This is a development tool, not a demonstration one.** The claim behind the
+routine feature is that it learned your actual habits, and a grader is
+entitled to ask. The script refuses to write to `smartdesk.db`; keep
+synthetic data in `dev.db` and demonstrate from real observations.
 
 ---
 
@@ -328,6 +431,21 @@ This base was chosen deliberately. The common Jetson failure is to start from a 
 
 ## API reference
 
+### Project 2
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/ask` | Ask a question in plain English |
+| `GET` | `/ask/examples` | Supported question types and observed items |
+| `GET` | `/routine` | Learned hour-of-day profile for every item |
+| `GET` | `/routine/{item}` | One item's profile, with today drawn against it |
+| `POST` | `/routine/rebuild` | Force a rebuild instead of waiting for the cache |
+| `GET` | `/anomalies` | Routine deviations, separate from threshold alerts |
+| `GET` | `/intervals/{item}` | Raw presence intervals, the evidence behind answers |
+| `GET` | `/llm/status` | Whether the model is reachable, and the fallback |
+
+### Project 1
+
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/` | The dashboard |
@@ -383,13 +501,22 @@ Gmail requires an [App Password](https://myaccount.google.com/apppasswords), not
 pytest -v
 ```
 
-30 tests.
+113 tests.
 
-- `test_rules.py` covers both decision rules in isolation: state transitions, the uncertainty handling, cooldown behaviour, and runtime reconfiguration.
-- `test_pipeline.py` runs the full path (frame → detections → rules → SQLite → alert row) against a stubbed detector, including the missing-keys scenario.
-- `test_frontend.py` checks the dashboard is served, that every endpoint it calls exists, and that an essential item which never appears does not hold the interface in a calibrating state.
+**Project 1**
 
-They need no camera, no GPU, and no model weights, so they run on any laptop or in CI.
+- `test_rules.py` covers both threshold rules: state transitions, uncertainty handling, cooldowns, runtime reconfiguration.
+- `test_pipeline.py` runs frame → detections → rules → SQLite → alert row against a stubbed detector.
+- `test_frontend.py` checks the dashboard is served and every endpoint it calls exists.
+
+**Project 2**
+
+- `test_intervals.py` is mostly about what the tracker refuses to do: open an interval on one sighting, close one on a single dropped frame, or lose the true start and end times to debounce lag. Includes crash recovery.
+- `test_routines.py` checks the arithmetic against known inputs, and the cases that matter most: unobserved hours must not count as absence, thinly covered hours are excluded, sparse history is marked unreliable, and a timezone change moves the learned peaks.
+- `test_nlu.py` is the trust boundary. The model's outputs are supplied directly, including the malformed ones a real model produces under load: invented intents, SQL in the intent field, unknown items, strings where numbers belong, absurd periods, no JSON at all. Also covers the fallback, including that a confident keyword match never wakes the model and that recall survives Ollama being dead.
+- `test_queries.py` checks every number in every answer against a seeded database, and the deviation rule's five conditions.
+
+No camera, no GPU, no model weights, no Ollama. The whole suite runs on a laptop in under a minute.
 
 ---
 
@@ -405,6 +532,12 @@ They need no camera, no GPU, and no model weights, so they run on any laptop or 
 | Alerts fire constantly | Threshold too low for your desk | Raise the cluttered threshold in the dashboard's Settings panel |
 | Dashboard says "offline" | Backend not reachable from the browser | Check the service is running and the IP is right; `--host 0.0.0.0` is already the default |
 | Dashboard loads but the feed stays blank | Camera not streaming | Check `/health` for `camera_running`; confirm `--device /dev/video0` was passed to `docker run` |
+| Learned peaks are at the wrong time of day | `SMARTDESK_TIMEZONE` unset, so the model is built in UTC | Set it and `POST /routine/rebuild` |
+| `/ask` always declines | No history yet, so no known items to match against | Check `GET /ask/examples`; the model needs observed intervals before item names resolve |
+| Answers work but never sound natural | Ollama unreachable, so templates are being used | `GET /llm/status`; the container needs `--network host` to reach Ollama on the Jetson |
+| No routine alerts ever fire | Not enough observed day-hours | `GET /routine` and check `samples` against `min_samples_required` |
+| Routine alerts fire right after a reboot | Should not happen; coverage gating prevents it | If it does, raise `SMARTDESK_MIN_HOUR_COVERAGE` |
+| Logging stops when you close MobaXterm | Container is attached to the terminal | Run it with `-d --restart unless-stopped` instead of `-it --rm` |
 | Email never arrives | Gmail blocking the login | Use an App Password; test with `POST /notifications/test` |
 
 ---
