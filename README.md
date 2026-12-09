@@ -145,7 +145,7 @@ The model is cached and rebuilt on demand when stale. There is no scheduler, whi
 
 ### Asking questions
 
-The language model classifies the question and nothing else. It never writes a query.
+No model writes a query. Ever.
 
 ```
 question → intent classification → validation → parameterized SQL → template → optional rephrasing
@@ -153,9 +153,31 @@ question → intent classification → validation → parameterized SQL → temp
 
 Five supported intents: `last_seen`, `presence_over_period`, `missing_frequency`, `clutter_summary`, `unusual_today`.
 
-Two layers run in order. A **keyword matcher** handles the phrasings people actually use, deterministically and instantly; when it is confident the model is never called at all, which keeps common questions fast on a device that is also running object detection. **Ollama** handles anything the matcher is unsure about.
+**Three layers, cheapest first, each falling through to the next:**
 
-Whatever the model returns is validated against the allowed intents and the items actually observed. An invented intent is rejected. An item never seen is dropped. A string where a number belongs is ignored. A confidence out of range is clamped. If the result still does not clear `SMARTDESK_INTENT_CONFIDENCE`, the system says what it can answer rather than guessing.
+**1. Keyword matching.** Deterministic and instant. A confident match ends it, so common questions never touch a model at all, which matters on a device that is also running object detection.
+
+**2. Sentence embeddings (Hugging Face), optional.** `sentence-transformers/all-MiniLM-L6-v2`, about 90 MB. Each intent carries example phrasings, embedded once at startup; a question is embedded and matched by cosine similarity. Install with `pip install -r requirements-embeddings.txt`; it is kept out of the main requirements because it pulls torch in, and everything works without it.
+
+This is the interesting choice. The job is putting a question into one of five buckets, which is a classification problem, and a 3B generative model is a strange tool for it: it must be told the output format, it can ignore that format, it needs several gigabytes beside YOLOv8, and it can name an intent that does not exist. An embedding model picks from a fixed index, so there is no format to get wrong and no intent to invent. `POST /embeddings/explain` shows which example phrasings a question matched and how closely, which a generative classifier cannot tell you.
+
+**3. Ollama**, for anything the first two are unsure about. Whatever it returns is validated against the allowed intents and the observed items: an invented intent is rejected, an unseen item dropped, a string where a number belongs ignored, a confidence out of range clamped.
+
+If nothing clears `SMARTDESK_INTENT_CONFIDENCE`, the system says what it can answer rather than guessing.
+
+Any layer can be absent. With neither model available the keyword layer still answers what it recognises. `GET /llm/status` reports which are live.
+
+### Answers
+
+Templated from the query result first, then optionally reworded by the model. That order matters: the template is built from the numbers, so it is true by construction, and the model is rephrasing a correct sentence rather than deciding what is correct.
+
+A rewording is only shown if it keeps every number and the item name from the template. A small quantized model under memory pressure will occasionally return something unrelated or quietly change a figure, and either would turn a correct answer into a confident wrong one. Each answer reports whether it came out of the template or the model.
+
+### The daily digest
+
+`GET /digest` summarises the day: what was on the desk, what was forgotten, how the clutter moved.
+
+It is assembled from the routine model and the query catalog rather than analysing anything itself. Nothing in it touches the database directly, so a digest can never disagree with what `/ask` says about the same day.
 
 **Answers are templated first, then optionally reworded.** The template is built from the query result, so it is always true; the model is rephrasing a correct sentence, not deciding what is correct. If Ollama is unreachable, out of memory, or slow, the template is what the user sees and nothing breaks. `GET /llm/status` reports which path is live.
 
@@ -169,15 +191,79 @@ The coverage condition is what stops every alert firing at once after a reboot. 
 
 ---
 
+## Evaluation
+
+`scripts/evaluate.py` produces the numbers the proposal commits to.
+
+```bash
+python3 scripts/evaluate.py --db data/dev.db --timezone America/New_York
+```
+
+Four measurements, reported separately because they fail for different reasons:
+
+| | Target | Where |
+|---|---|---|
+| Intent classification accuracy | above 85% | 62 hand-labelled questions in `tests/data/intent_testset.json` |
+| Correct declines | the 12 cases that should be refused | same set |
+| Routine-model precision | high; a false alarm costs more than a miss | holds out the most recent days |
+| End-to-end query latency | under 4 seconds | five representative questions |
+
+Run it per layer to see what each one buys:
+
+```bash
+python3 scripts/evaluate.py --layers keywords
+python3 scripts/evaluate.py --layers keywords,embeddings
+python3 scripts/evaluate.py --layers keywords,embeddings,llm
+```
+
+**On reading the intent number honestly.** The keyword patterns and the test set were written by the same author, so a near-perfect keyword-only score measures coverage of anticipated phrasings, not generalisation. The script prints that caveat itself when it detects the situation. The embedding layer exists for phrasings nobody wrote a pattern for, and the system is best judged on questions neither the patterns nor the test set anticipated.
+
+**On the routine precision number.** Section 5 of the proposal calls for comparison against manually reviewed observations. Short of that, the script uses a stated proxy: an item that reappears later the same day is counted as a false alarm, one that never reappears as a real absence. It says so in its output rather than presenting the proxy as human review.
+
+---
+
 ## The dashboard
 
 Open `http://<jetson-ip>:8000/` once the service is running.
 
-The layout splits along what the two halves actually are. The left is an
-instrument panel: the live annotated feed, the current verdict in a colour
-field sized to be read from the back of a room, and the state of each
-essential item. The right is a logbook on paper: every decision the system
-made, newest first, each with the evidence that produced it.
+Two views, switched in the top bar. **Monitor** is dark because it shows what
+is happening now. **Memory** is on paper because it is about what has already
+happened.
+
+### Monitor
+
+The left is an instrument panel: the live annotated feed, the current verdict
+in a colour field sized to be read from the back of a room, and the state of
+each essential item. The right is a logbook: every decision the system made,
+newest first, each with the evidence that produced it, plus the object counts
+by category and the summary statistics.
+
+The feed is an **MJPEG stream**. Project 1 fetched a fresh JPEG every 350ms,
+a new request and round trip per frame, which is where the visible stutter
+came from. One multipart response the browser holds open is smoother and
+cheaper, and an `<img>` consumes it with no JavaScript driving it. The stream
+is torn down when the view is hidden so it does not hold a worker open behind
+the Memory view.
+
+### Memory
+
+**Ask** takes typed questions and answers them, with the rows behind the
+answer expandable underneath and a line saying how it was produced: which
+layer understood the question, at what confidence, and whether the wording
+came from the template or the model.
+
+**What's normal** charts an item's learned presence across the hours of the
+day, with today drawn over it. The bars are a share of days, the ticks a
+share of the hour, drawn as different marks because they are different
+measures and matching bars would imply they are comparable. Hours resting on
+too little history are hatched rather than hidden, and the current hour is
+banded. An hour that has not happened yet carries no mark at all: showing it
+as zero would read as "absent" when it means "not yet", which is the same
+mistake as counting downtime as an empty desk. "See the numbers" opens the
+table for anyone who would rather read it than look at it.
+
+**Today** is the digest, and **Out of the ordinary** lists routine
+deviations with the evidence behind each.
 
 **Reading the state field.** It shows one verdict, in priority order: a
 missing essential item outranks clutter, because it is the more urgent
@@ -225,7 +311,9 @@ smartdesk-backend/
 │   ├── deviation.py    The learned deviation decision (project 2)
 │   ├── queries.py      Five parameterized queries, the only SQL path (project 2)
 │   ├── nlu.py          Intent classification, validation, fallback (project 2)
-│   ├── answers.py      Templated answers, optional rephrasing (project 2)
+│   ├── answers.py      Templated answers, guarded rephrasing (project 2)
+│   ├── embeddings.py   Hugging Face intent classification (project 2)
+│   ├── digest.py       The daily summary (project 2)
 │   └── main.py         FastAPI app, endpoints, serves the dashboard
 ├── static/
 │   └── index.html      The dashboard. One file, no build step.
@@ -235,7 +323,8 @@ smartdesk-backend/
 ├── scripts/
 │   ├── export_tensorrt.py    Build the .engine (run on the Jetson)
 │   ├── demo_mode.py          Run everything with a simulated desk
-│   └── seed_history.py       Synthetic history for development (project 2)
+│   ├── seed_history.py       Synthetic history for development (project 2)
+│   └── evaluate.py           Produces the proposal's metrics (project 2)
 ├── tests/
 │   ├── test_rules.py         Decision rules in isolation
 │   ├── test_pipeline.py      End-to-end with a stubbed detector
@@ -243,7 +332,8 @@ smartdesk-backend/
 │   ├── test_intervals.py     Debounce, back-dating, crash recovery
 │   ├── test_routines.py      Coverage, timezone, reliability thresholds
 │   ├── test_nlu.py           The validation boundary and the fallback path
-│   └── test_queries.py       Query results, templates, deviation rule
+│   ├── test_queries.py       Query results, templates, deviation rule
+│   └── test_digest.py        Digest, and the embedding layer's wiring
 ├── Dockerfile
 ├── requirements.txt
 ├── environment.yml
@@ -436,19 +526,22 @@ This base was chosen deliberately. The common Jetson failure is to start from a 
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/ask` | Ask a question in plain English |
+| `POST` | `/embeddings/explain` | Which example phrasings a question matched, with scores |
+| `GET` | `/digest` | Today, summarised from the routine and query components |
 | `GET` | `/ask/examples` | Supported question types and observed items |
 | `GET` | `/routine` | Learned hour-of-day profile for every item |
 | `GET` | `/routine/{item}` | One item's profile, with today drawn against it |
 | `POST` | `/routine/rebuild` | Force a rebuild instead of waiting for the cache |
 | `GET` | `/anomalies` | Routine deviations, separate from threshold alerts |
 | `GET` | `/intervals/{item}` | Raw presence intervals, the evidence behind answers |
-| `GET` | `/llm/status` | Whether the model is reachable, and the fallback |
+| `GET` | `/llm/status` | Which understanding layers are live, and the fallback |
 
 ### Project 1
 
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/` | The dashboard |
+| `GET` | `/stream` | Annotated feed as MJPEG |
 | `GET` | `/health` | Model and camera status, loaded class names |
 | `GET` | `/status` | Current clutter level, object count, per-item states, buffer fill |
 | `GET` | `/frame` | Latest annotated frame as JPEG |
@@ -501,7 +594,7 @@ Gmail requires an [App Password](https://myaccount.google.com/apppasswords), not
 pytest -v
 ```
 
-113 tests.
+130 tests.
 
 **Project 1**
 
@@ -515,8 +608,9 @@ pytest -v
 - `test_routines.py` checks the arithmetic against known inputs, and the cases that matter most: unobserved hours must not count as absence, thinly covered hours are excluded, sparse history is marked unreliable, and a timezone change moves the learned peaks.
 - `test_nlu.py` is the trust boundary. The model's outputs are supplied directly, including the malformed ones a real model produces under load: invented intents, SQL in the intent field, unknown items, strings where numbers belong, absurd periods, no JSON at all. Also covers the fallback, including that a confident keyword match never wakes the model and that recall survives Ollama being dead.
 - `test_queries.py` checks every number in every answer against a seeded database, and the deviation rule's five conditions.
+- `test_digest.py` checks the digest reports what the components say, counts only today, and agrees with the same query asked through `/ask`. Also that the embedding layer is consulted in the right order and that its absence changes nothing.
 
-No camera, no GPU, no model weights, no Ollama. The whole suite runs on a laptop in under a minute.
+No camera, no GPU, no model weights, no Ollama, no Hugging Face download. The whole suite runs on a laptop in about a minute.
 
 ---
 

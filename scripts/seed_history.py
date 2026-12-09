@@ -167,10 +167,17 @@ def main() -> int:
     rows_per_second = 1.0 / FRAME_INTERVAL
     frames_per_row = args.frame_step * rows_per_second
 
-    for offset in range(args.days, 0, -1):
+    # Includes today (offset 0), clipped to the current moment, because the
+    # digest and the "today over the baseline" overlay both describe today
+    # and would otherwise have nothing to show.
+    now_epoch = datetime.now(zone).timestamp()
+
+    for offset in range(args.days - 1, -1, -1):
         day = today - timedelta(days=offset)
         weekend = day.weekday() >= 5
         windows = observed_windows(day, rng)
+        if offset == 0:
+            windows = [(s, min(e, now_epoch)) for s, e in windows if s < now_epoch]
         if not windows:
             continue
 
@@ -184,6 +191,11 @@ def main() -> int:
         for item, spans in spans_by_item.items():
             for start, end in spans:
                 interval_id = db.open_interval(item, start, rng.uniform(0.55, 0.92))
+                # An interval still running right now stays open, as the live
+                # tracker would leave it.
+                if offset == 0 and end >= now_epoch - 120:
+                    intervals += 1
+                    continue
                 db.close_interval(interval_id, end)
                 intervals += 1
 

@@ -28,6 +28,15 @@
 
   --sans: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
   --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', monospace;
+
+  /* Routine chart, on the paper surface (--log-bg #f4f1ec).
+     --baseline is deliberately a near-neutral: it is a reference band, not a
+     series, so reading as grey is the point. It is dark enough to clear 3:1
+     against the paper (1.57:1 at the lighter tone I started with, which was
+     not readable). --series and --baseline separate at ΔE 18.1 under protan
+     and 19.7 for normal vision. */
+  --baseline:  #8a8272;
+  --series:    #257de0;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -286,6 +295,23 @@ body {
 .log-empty { padding: 40px 22px; color: var(--log-muted); font-size: 14px; line-height: 1.6; }
 .log-empty strong { display: block; color: var(--log-text); font-weight: 600; margin-bottom: 5px; }
 
+/* what is on the desk, by class */
+.by-class {
+  display: flex; flex-wrap: wrap; gap: 5px;
+  padding: 11px 22px; border-top: 1px solid var(--log-line);
+  background: var(--log-panel);
+}
+.by-class:empty { display: none; }
+.by-class-item {
+  font-size: 11.5px; color: var(--log-text);
+  border: 1px solid var(--log-line); border-radius: 2px; padding: 2px 7px;
+}
+.by-class-item b {
+  font-family: var(--mono); font-weight: 500; color: var(--log-muted);
+  margin-left: 4px; font-variant-numeric: tabular-nums;
+}
+.by-class-empty { font-size: 11.5px; color: var(--log-muted); }
+
 /* stats strip */
 .stats {
   display: grid; grid-template-columns: repeat(3, 1fr);
@@ -365,6 +391,190 @@ body {
 .offline.on { display: block; }
 .offline code { font-family: var(--mono); background: rgba(0,0,0,.2); padding: 1px 5px; border-radius: 2px; }
 
+/* ============ Memory view: project 2 ============
+   The monitor side is dark because it shows what is happening now. Memory is
+   about what has already happened, so it lives on the logbook's paper. */
+
+.views { display: flex; border: 1px solid var(--monitor-line); border-radius: 3px; overflow: hidden; }
+.views button {
+  font-family: var(--sans); font-size: 13px; font-weight: 500;
+  padding: 6px 15px; border: 0; cursor: pointer;
+  background: transparent; color: var(--monitor-muted);
+}
+.views button[aria-pressed="true"] { background: var(--log-bg); color: var(--log-text); }
+.views button:focus-visible { outline: 2px solid var(--clear); outline-offset: -2px; }
+
+.memory { display: none; }
+.shell[data-view="memory"] .monitor,
+.shell[data-view="memory"] .logbook,
+.shell[data-view="memory"] #input-modes { display: none; }
+.shell[data-view="memory"] .memory {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  background: var(--log-bg);
+  color: var(--log-text);
+  overflow: hidden;
+}
+
+.panel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.ask { border-right: 1px solid var(--log-line); }
+.recall { overflow-y: auto; }
+
+.panel-head {
+  display: flex; align-items: baseline; gap: 10px;
+  padding: 18px 22px 12px;
+  border-bottom: 1px solid var(--log-line);
+}
+.panel-head-sub { border-top: 1px solid var(--log-line); margin-top: 4px; }
+.panel-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.panel-meta {
+  font-family: var(--mono); font-size: 11px; color: var(--log-muted);
+  margin-left: auto; text-align: right; line-height: 1.5;
+}
+
+/* ---- the conversation ---- */
+
+.thread { flex: 1; overflow-y: auto; padding: 16px 22px; display: flex; flex-direction: column; gap: 14px; }
+
+.thread-empty { color: var(--log-muted); font-size: 14px; line-height: 1.6; }
+.thread-empty p { margin-bottom: 14px; }
+
+.suggestions { display: flex; flex-direction: column; gap: 7px; align-items: flex-start; }
+.suggestion {
+  font-family: var(--sans); font-size: 13px; text-align: left;
+  padding: 7px 12px; border-radius: 14px; cursor: pointer;
+  border: 1px solid var(--log-line); background: var(--log-panel); color: var(--log-text);
+}
+.suggestion:hover { border-color: var(--log-muted); }
+.suggestion:focus-visible { outline: 2px solid var(--series); outline-offset: 1px; }
+
+.turn { display: flex; flex-direction: column; gap: 4px; animation: enter 220ms ease both; }
+.turn-q { align-self: flex-end; max-width: 85%; }
+.turn-q .bubble {
+  background: var(--log-text); color: var(--log-panel);
+  padding: 9px 13px; border-radius: 14px 14px 3px 14px; font-size: 14px;
+}
+.turn-a { align-self: flex-start; max-width: 92%; }
+.turn-a .bubble {
+  background: var(--log-panel); border: 1px solid var(--log-line);
+  padding: 11px 14px; border-radius: 14px 14px 14px 3px;
+  font-size: 14px; line-height: 1.5;
+}
+.turn-a.thinking .bubble { color: var(--log-muted); font-style: italic; }
+
+/* How the answer was produced, so the interface is not pretending. */
+.provenance {
+  font-family: var(--mono); font-size: 10.5px; color: var(--log-muted);
+  padding-left: 4px; display: flex; gap: 8px; flex-wrap: wrap;
+}
+.provenance b { font-weight: 500; color: var(--log-text); }
+
+.evidence { margin-top: 9px; border-top: 1px dashed var(--log-line); padding-top: 8px; }
+.evidence summary {
+  font-size: 12px; color: var(--log-muted); cursor: pointer; list-style: none;
+}
+.evidence summary::-webkit-details-marker { display: none; }
+.evidence summary::before { content: '+ '; font-family: var(--mono); }
+.evidence[open] summary::before { content: '\2013 '; }
+.evidence pre {
+  font-family: var(--mono); font-size: 11px; line-height: 1.55;
+  margin-top: 7px; white-space: pre-wrap; word-break: break-word; color: var(--log-muted);
+}
+
+.declined .bubble { border-style: dashed; }
+.declined .examples { margin-top: 9px; display: flex; flex-direction: column; gap: 5px; }
+
+.composer { display: flex; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--log-line); background: var(--log-panel); }
+.composer input {
+  flex: 1; font-family: var(--sans); font-size: 14px; padding: 10px 12px;
+  border: 1px solid var(--log-line); border-radius: 3px; background: #fff; color: var(--log-text);
+}
+.composer input:focus-visible { outline: 2px solid var(--series); outline-offset: -1px; }
+.composer button {
+  font-family: var(--sans); font-size: 13px; font-weight: 500; padding: 10px 18px;
+  border-radius: 3px; cursor: pointer; border: 1px solid var(--log-text);
+  background: var(--log-text); color: var(--log-panel);
+}
+.composer button:disabled { opacity: 0.5; cursor: default; }
+
+/* ---- daily digest ----
+   An output of the routine and analytics components rather than its own
+   analysis, so it can never disagree with what the chat panel says. */
+
+.digest { padding: 18px 22px 16px; border-bottom: 1px solid var(--log-line); background: var(--log-panel); }
+.digest-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 9px; }
+.digest-body { font-size: 14.5px; line-height: 1.55; max-width: 62ch; }
+.digest-items { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 12px; }
+.digest-item {
+  font-family: var(--mono); font-size: 11px; color: var(--log-muted);
+  border: 1px solid var(--log-line); border-radius: 2px; padding: 2px 7px;
+}
+.digest-item b { font-weight: 500; color: var(--log-text); font-family: var(--sans); }
+
+/* ---- item chips ---- */
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 14px 22px 4px; }
+.chip {
+  font-family: var(--sans); font-size: 12.5px;
+  padding: 5px 11px; border-radius: 13px; cursor: pointer;
+  border: 1px solid var(--log-line); background: var(--log-panel); color: var(--log-text);
+}
+.chip[aria-pressed="true"] { background: var(--log-text); color: var(--log-panel); border-color: var(--log-text); }
+.chip:focus-visible { outline: 2px solid var(--series); outline-offset: 1px; }
+
+/* ---- the chart ---- */
+
+.chart-wrap { padding: 10px 22px 18px; }
+.chart { margin: 0; }
+.chart-caption {
+  display: flex; gap: 16px; flex-wrap: wrap;
+  font-size: 12px; color: var(--log-muted); margin-bottom: 10px;
+}
+.key { display: inline-flex; align-items: center; gap: 6px; }
+.key-swatch { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
+.key-baseline { background: var(--baseline); }
+.key-today { background: var(--series); }
+.key-sparse { background: var(--baseline); opacity: 0.45;
+  background-image: repeating-linear-gradient(45deg, transparent 0 2px, var(--log-bg) 2px 4px); }
+
+.chart svg { display: block; width: 100%; height: auto; }
+.chart-empty {
+  padding: 36px 0; color: var(--log-muted); font-size: 14px; line-height: 1.6;
+}
+.chart-empty strong { display: block; color: var(--log-text); font-weight: 600; margin-bottom: 5px; }
+
+.chart-table { margin-top: 12px; }
+.chart-table summary { font-size: 12px; color: var(--log-muted); cursor: pointer; }
+.chart-table table { border-collapse: collapse; margin-top: 9px; font-size: 12px; width: 100%; }
+.chart-table th, .chart-table td {
+  text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--log-line);
+  font-family: var(--mono); font-variant-numeric: tabular-nums;
+}
+.chart-table th { color: var(--log-muted); font-weight: 500; }
+.chart-table td:first-child, .chart-table th:first-child { text-align: left; }
+
+/* ---- anomalies ---- */
+
+.anomalies { padding: 4px 0 20px; }
+.anomaly {
+  display: grid; grid-template-columns: auto 1fr; gap: 13px;
+  padding: 12px 22px; border-bottom: 1px solid var(--log-line);
+}
+.anomaly-time {
+  font-family: var(--mono); font-size: 12px; color: var(--overloaded);
+  font-variant-numeric: tabular-nums; padding-top: 1px;
+}
+.anomaly-msg { font-size: 13.5px; line-height: 1.45; }
+.anomaly-why { font-family: var(--mono); font-size: 11px; color: var(--log-muted); margin-top: 4px; }
+.anomaly-empty { padding: 22px; color: var(--log-muted); font-size: 13.5px; line-height: 1.6; }
+
+@media (max-width: 980px) {
+  .shell[data-view="memory"] .memory { grid-template-columns: 1fr; }
+  .ask { border-right: 0; border-bottom: 1px solid var(--log-line); }
+  .thread { max-height: 38vh; }
+}
+
 @media (max-width: 980px) {
   .shell { grid-template-columns: 1fr; grid-template-rows: auto auto minmax(0,1fr); height: auto; }
   .logbook { border-left: 0; border-top: 1px solid var(--monitor-line); }
@@ -390,14 +600,18 @@ body {
 </head>
 <body>
 
-<div class="shell">
+<div class="shell" id="shell" data-view="monitor">
 
   <header class="topbar">
     <div class="wordmark">SmartDesk <span>/ Jetson Orin</span></div>
     <div class="conn" id="conn" data-state="wait">
       <span class="conn-dot"></span><span id="conn-text">connecting</span>
     </div>
-    <div class="modes" role="group" aria-label="Input source">
+    <div class="views" role="group" aria-label="View">
+      <button id="view-monitor" aria-pressed="true">Monitor</button>
+      <button id="view-memory" aria-pressed="false">Memory</button>
+    </div>
+    <div class="modes" id="input-modes" role="group" aria-label="Input source">
       <button id="mode-live" aria-pressed="true">Live</button>
       <button id="mode-upload" aria-pressed="false">Upload</button>
     </div>
@@ -468,6 +682,7 @@ body {
           Decisions appear here as they happen, each with the evidence behind it.
         </div>
       </div>
+      <div class="by-class" id="by-class"></div>
       <div class="stats">
         <div class="stat"><div class="stat-n" id="s-alerts">0</div><div class="stat-l">alerts total</div></div>
         <div class="stat"><div class="stat-n" id="s-frames">0</div><div class="stat-l">frames seen</div></div>
@@ -539,6 +754,77 @@ body {
 
   </aside>
 
+  <!-- ============ Memory: project 2 ============ -->
+  <section class="memory" id="memory">
+
+    <div class="panel ask">
+      <div class="panel-head">
+        <h2 class="panel-title">Ask</h2>
+        <span class="panel-meta" id="ask-source"></span>
+      </div>
+
+      <div class="thread" id="thread">
+        <div class="thread-empty" id="thread-empty">
+          <p>Ask about anything the system has watched.</p>
+          <div class="suggestions" id="suggestions"></div>
+        </div>
+      </div>
+
+      <form class="composer" id="composer">
+        <input type="text" id="question" autocomplete="off"
+               placeholder="When did I last have my keys?">
+        <button type="submit" id="send">Ask</button>
+      </form>
+    </div>
+
+    <div class="panel recall">
+
+      <div class="digest" id="digest">
+        <div class="digest-head">
+          <h2 class="panel-title">Today</h2>
+          <span class="panel-meta" id="digest-date"></span>
+        </div>
+        <p class="digest-body" id="digest-body">Loading the day…</p>
+        <div class="digest-items" id="digest-items"></div>
+      </div>
+
+      <div class="panel-head">
+        <h2 class="panel-title">What's normal</h2>
+        <span class="panel-meta" id="coverage-meta"></span>
+      </div>
+
+      <div class="chips" id="item-chips"></div>
+
+      <div class="chart-wrap">
+        <figure class="chart" id="chart-figure">
+          <figcaption class="chart-caption">
+            <span class="key">
+              <span class="key-swatch key-baseline"></span>normally here
+            </span>
+            <span class="key">
+              <span class="key-swatch key-today"></span>today
+            </span>
+            <span class="key">
+              <span class="key-swatch key-sparse"></span>too little history
+            </span>
+          </figcaption>
+          <div id="chart"></div>
+        </figure>
+        <details class="chart-table">
+          <summary>See the numbers</summary>
+          <div id="chart-table"></div>
+        </details>
+      </div>
+
+      <div class="panel-head panel-head-sub">
+        <h2 class="panel-title">Out of the ordinary</h2>
+        <span class="panel-meta" id="anomaly-meta"></span>
+      </div>
+      <div class="anomalies" id="anomalies"></div>
+    </div>
+
+  </section>
+
 </div>
 
 <script>
@@ -607,24 +893,53 @@ body {
 
   // ---- live feed ----
 
-  var feedTimer = null;
+  // MJPEG rather than a timer fetching /frame.
+  //
+  // Project 1 pulled a fresh JPEG every 350ms: a new request and round trip
+  // per frame, which is where the visible stutter came from. One multipart
+  // response the browser holds open is smoother and cheaper, and an <img>
+  // consumes it directly with no JavaScript driving it.
+  //
+  // The stream is torn down by clearing src when the view is hidden,
+  // otherwise it keeps running behind the Memory view and holds a worker
+  // thread open on the Jetson for nothing.
+
+  var feedWatchdog = null;
 
   function startFeed() {
     stopFeed();
-    feedTimer = setInterval(function () {
-      if (mode !== 'live') return;
-      var img = $('feed');
-      var next = new Image();
-      next.onload = function () {
-        img.src = next.src;
-        img.hidden = false;
-        $('viewport-empty').style.display = 'none';
-      };
-      next.src = API + '/frame?t=' + Date.now();
-    }, 350);
+    var img = $('feed');
+    img.onload = function () {
+      img.hidden = false;
+      $('viewport-empty').style.display = 'none';
+    };
+    img.onerror = function () {
+      // No frames yet, or the camera is down. Retry rather than sitting
+      // on a broken image.
+      img.hidden = true;
+      $('viewport-empty').style.display = '';
+    };
+    img.src = API + '/stream?t=' + Date.now();
+
+    // A dropped stream leaves the <img> frozen on its last frame with no
+    // event fired, so re-open it if the backend says frames are still
+    // arriving but nothing has painted for a while.
+    feedWatchdog = setInterval(function () {
+      if (mode !== 'live' || $('shell').dataset.view !== 'monitor') return;
+      if (!img.src || img.naturalWidth === 0) {
+        img.src = API + '/stream?t=' + Date.now();
+      }
+    }, 8000);
   }
 
-  function stopFeed() { if (feedTimer) { clearInterval(feedTimer); feedTimer = null; } }
+  function stopFeed() {
+    if (feedWatchdog) { clearInterval(feedWatchdog); feedWatchdog = null; }
+    var img = $('feed');
+    if (img) {
+      img.removeAttribute('src');   // closes the connection
+      img.hidden = true;
+    }
+  }
 
   // ---- status ----
 
@@ -672,6 +987,20 @@ body {
 
     paintTally(count, level);
     renderItems(items);
+    renderByClass(latest.counts_by_class || {});
+  }
+
+  // Object counts by category, as the first project's proposal describes.
+  function renderByClass(counts) {
+    var names = Object.keys(counts).sort(function (a, b) {
+      return counts[b] - counts[a] || a.localeCompare(b);
+    });
+    $('by-class').innerHTML = names.length
+      ? names.map(function (name) {
+          return '<span class="by-class-item">' + escapeHtml(name) +
+            '<b>' + counts[name] + '</b></span>';
+        }).join('')
+      : '<span class="by-class-empty">nothing detected</span>';
   }
 
   function renderItems(items) {
@@ -858,7 +1187,9 @@ body {
     api('/analyze', { method: 'POST', body: fd })
       .then(function (r) { return r.json(); })
       .then(function () {
+        // Upload mode shows the single analysed frame, not the stream.
         var img = $('feed');
+        img.onload = null;
         img.src = API + '/frame?t=' + Date.now();
         img.hidden = false;
         $('viewport-empty').style.display = 'none';
@@ -903,6 +1234,360 @@ body {
       failures++;
       if (failures > 2) setConnection('down', 'offline');
     });
+  }
+
+  // ============ Memory view: project 2 ============
+
+  var currentItem = null;
+  var routineData = null;
+  var asking = false;
+
+  function setView(next) {
+    $('shell').dataset.view = next;
+    $('view-monitor').setAttribute('aria-pressed', String(next === 'monitor'));
+    $('view-memory').setAttribute('aria-pressed', String(next === 'memory'));
+    if (next === 'memory') {
+      stopFeed();
+      loadDigest();
+      loadRoutine();
+      loadAnomalies();
+    } else if (mode === 'live') {
+      startFeed();
+    }
+  }
+
+  function loadDigest() {
+    api('/digest').then(function (r) { return r.json(); }).then(function (data) {
+      $('digest-date').textContent = data.date + ' · watched ' + data.observed_text;
+      $('digest-body').textContent = data.summary;
+      $('digest-items').innerHTML = (data.items || []).slice(0, 8).map(function (entry) {
+        return '<span class="digest-item"><b>' + escapeHtml(entry.item) + '</b> ' +
+          escapeHtml(entry.text) + '</span>';
+      }).join('');
+    }).catch(function () {
+      $('digest-body').textContent = 'Could not load today’s summary.';
+    });
+  }
+
+  $('view-monitor').addEventListener('click', function () { setView('monitor'); });
+  $('view-memory').addEventListener('click', function () { setView('memory'); });
+
+  // ---- asking ----
+
+  function addTurn(className, html) {
+    var empty = $('thread-empty');
+    if (empty) empty.remove();
+    var node = document.createElement('div');
+    node.className = 'turn ' + className;
+    node.innerHTML = html;
+    $('thread').appendChild(node);
+    $('thread').scrollTop = $('thread').scrollHeight;
+    return node;
+  }
+
+  function ask(question) {
+    if (asking || !question.trim()) return;
+    asking = true;
+    $('send').disabled = true;
+
+    addTurn('turn-q', '<div class="bubble">' + escapeHtml(question) + '</div>');
+    var pending = addTurn('turn-a thinking', '<div class="bubble">thinking…</div>');
+
+    api('/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: question })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        pending.remove();
+        renderAnswer(data);
+      })
+      .catch(function () {
+        pending.remove();
+        addTurn('turn-a', '<div class="bubble">Couldn’t reach the backend. ' +
+          'Is the service still running?</div>');
+      })
+      .finally(function () {
+        asking = false;
+        $('send').disabled = false;
+        $('question').focus();
+      });
+  }
+
+  function renderAnswer(data) {
+    var understood = data.understood || {};
+
+    if (!data.answered) {
+      var c = data.clarification || {};
+      var examples = (c.examples || []).map(function (e) {
+        return '<button class="suggestion" type="button">' + escapeHtml(e) + '</button>';
+      }).join('');
+      var node = addTurn('turn-a declined',
+        '<div class="bubble">' + escapeHtml(c.message || 'I didn’t understand that.') +
+        '<div class="examples">' + examples + '</div></div>' +
+        '<div class="provenance">declined below the confidence threshold · ' +
+        'read as <b>' + escapeHtml(understood.intent || 'nothing') + '</b> ' +
+        'at <b>' + (understood.confidence != null ? understood.confidence : '?') + '</b></div>');
+      wireSuggestions(node);
+      return;
+    }
+
+    // How the answer was produced: which layer understood it, and whether the
+    // model reworded the template or the template was used as written.
+    var bits = [
+      'understood by <b>' + (understood.source === 'llm' ? 'the model' : 'keywords') + '</b>',
+      'confidence <b>' + understood.confidence + '</b>',
+      'wording <b>' + (data.phrasing === 'model' ? 'model' : 'template') + '</b>'
+    ];
+
+    var result = data.result || {};
+    var evidence = '';
+    if (result.evidence && result.evidence.length) {
+      evidence =
+        '<details class="evidence"><summary>' + result.evidence.length +
+        ' row' + (result.evidence.length === 1 ? '' : 's') + ' behind this</summary>' +
+        '<pre>' + escapeHtml(JSON.stringify(result.evidence, null, 1)) + '</pre></details>';
+    }
+
+    addTurn('turn-a',
+      '<div class="bubble">' + escapeHtml(data.answer) + evidence + '</div>' +
+      '<div class="provenance">' + bits.join(' · ') + '</div>');
+  }
+
+  function wireSuggestions(scope) {
+    (scope || document).querySelectorAll('.suggestion').forEach(function (button) {
+      button.addEventListener('click', function () {
+        $('question').value = button.textContent;
+        ask(button.textContent);
+      });
+    });
+  }
+
+  $('composer').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var value = $('question').value;
+    $('question').value = '';
+    ask(value);
+  });
+
+  api('/ask/examples').then(function (r) { return r.json(); }).then(function (data) {
+    var box = $('suggestions');
+    if (!box) return;
+    box.innerHTML = (data.examples || []).map(function (e) {
+      return '<button class="suggestion" type="button">' + escapeHtml(e) + '</button>';
+    }).join('');
+    wireSuggestions(box.parentElement);
+  }).catch(function () {});
+
+  // ---- routine ----
+
+  function loadRoutine() {
+    api('/routine').then(function (r) { return r.json(); }).then(function (data) {
+      routineData = data;
+      var items = Object.keys(data.items || {});
+      var coverage = data.coverage || {};
+
+      $('coverage-meta').innerHTML = coverage.observed_hours
+        ? 'learned from ' + coverage.observed_hours + ' observed hours<br>across ' +
+          coverage.observed_days + ' days · ' + escapeHtml(coverage.timezone || '')
+        : 'no history yet';
+
+      $('item-chips').innerHTML = items.map(function (item) {
+        return '<button class="chip" type="button" aria-pressed="false">' +
+          escapeHtml(item) + '</button>';
+      }).join('');
+
+      $('item-chips').querySelectorAll('.chip').forEach(function (chip) {
+        chip.addEventListener('click', function () { selectItem(chip.textContent); });
+      });
+
+      if (items.length) {
+        selectItem(items.indexOf(currentItem) >= 0 ? currentItem : items[0]);
+      } else {
+        $('chart').innerHTML =
+          '<div class="chart-empty"><strong>Nothing learned yet</strong>' +
+          'The routine model needs the system to run for a while before it can ' +
+          'say what is normal. Leave it logging and come back.</div>';
+      }
+    }).catch(function () {});
+  }
+
+  function selectItem(item) {
+    currentItem = item;
+    $('item-chips').querySelectorAll('.chip').forEach(function (chip) {
+      chip.setAttribute('aria-pressed', String(chip.textContent === item));
+    });
+    api('/routine/' + encodeURIComponent(item))
+      .then(function (r) { return r.json(); })
+      .then(drawRoutine)
+      .catch(function () {
+        $('chart').innerHTML = '<div class="chart-empty">Could not load ' +
+          escapeHtml(item) + '.</div>';
+      });
+  }
+
+  /**
+   * The chart.
+   *
+   * One bar per hour for how often the item is normally here, with today drawn
+   * over it as a separate mark rather than a second bar: the two are different
+   * measures (a probability across days, versus how much of this hour so far)
+   * and drawing them alike would imply they are comparable quantities.
+   *
+   * Hours that have not happened yet carry no today mark at all. Showing them
+   * as zero would read as "absent" when it means "not yet", which is the same
+   * mistake as counting downtime as an empty desk.
+   */
+  function drawRoutine(data) {
+    var hours = data.hours || [];
+    if (!hours.length) {
+      $('chart').innerHTML = '<div class="chart-empty"><strong>No pattern yet</strong>' +
+        'Not enough observed hours for this item.</div>';
+      $('chart-table').innerHTML = '';
+      return;
+    }
+
+    var byHour = {};
+    hours.forEach(function (h) { byHour[h.hour] = h; });
+    var today = data.today || {};
+    var nowHour = data.current_hour;
+
+    var W = 760, H = 230;
+    var padL = 46, padR = 12, padT = 12, padB = 34;
+    var plotW = W - padL - padR, plotH = H - padT - padB;
+    var step = plotW / 24;
+    var barW = Math.max(6, step - 6);
+
+    var svg = [];
+    svg.push('<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" ' +
+      'aria-label="Presence by hour of day for ' + escapeHtml(data.item) + '">');
+
+    // Recessive gridlines at 0, 50, 100%.
+    [0, 0.5, 1].forEach(function (value) {
+      var y = padT + plotH - value * plotH;
+      svg.push('<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y +
+        '" stroke="#ddd7cc" stroke-width="1"/>');
+      svg.push('<text x="' + (padL - 7) + '" y="' + (y + 3.5) +
+        '" text-anchor="end" font-size="10" font-family="IBM Plex Mono, monospace" ' +
+        'fill="#6e7681">' + Math.round(value * 100) + '</text>');
+    });
+
+    // Hatch for hours whose probability rests on too little history.
+    svg.push('<defs><pattern id="sparse" width="4" height="4" ' +
+      'patternTransform="rotate(45)" patternUnits="userSpaceOnUse">' +
+      '<rect width="4" height="4" fill="#8a8272" opacity="0.45"/>' +
+      '<line x1="0" y1="0" x2="0" y2="4" stroke="#f4f1ec" stroke-width="2"/>' +
+      '</pattern></defs>');
+
+    for (var hour = 0; hour < 24; hour++) {
+      var x = padL + hour * step + (step - barW) / 2;
+      var pattern = byHour[hour];
+
+      if (hour === nowHour) {
+        svg.push('<rect x="' + (padL + hour * step) + '" y="' + padT +
+          '" width="' + step + '" height="' + plotH +
+          '" fill="#232a31" opacity="0.045"/>');
+      }
+
+      if (pattern) {
+        var h = Math.max(pattern.probability * plotH, pattern.probability > 0 ? 2 : 0);
+        var y = padT + plotH - h;
+        if (h > 0) {
+          svg.push('<rect x="' + x + '" y="' + y + '" width="' + barW + '" height="' + h +
+            '" rx="2" fill="' + (pattern.reliable ? '#8a8272' : 'url(#sparse)') + '">' +
+            '<title>' + String(hour).padStart(2, '0') + ':00 — here ' +
+            Math.round(pattern.probability * 100) + '% of ' + pattern.samples +
+            ' observed day' + (pattern.samples === 1 ? '' : 's') +
+            (pattern.reliable ? '' : ' (too few to rely on)') + '</title></rect>');
+        }
+      }
+
+      // Today, only for hours that have actually happened.
+      if (nowHour != null && hour <= nowHour) {
+        var fraction = today[hour] || 0;
+        var ty = padT + plotH - fraction * plotH;
+        var expected = pattern ? pattern.probability : 0;
+        var isGap = pattern && pattern.reliable && expected >= 0.7 && fraction === 0;
+
+        svg.push('<line x1="' + x + '" y1="' + ty + '" x2="' + (x + barW) + '" y2="' + ty +
+          '" stroke="' + (isGap ? '#cf4436' : '#257de0') + '" stroke-width="2.5" ' +
+          'stroke-linecap="round"/>');
+
+        if (isGap) {
+          svg.push('<circle cx="' + (x + barW / 2) + '" cy="' + (ty - 7) +
+            '" r="3" fill="#cf4436"><title>' + String(hour).padStart(2, '0') +
+            ':00 — normally here ' + Math.round(expected * 100) +
+            '% of days, not seen today</title></circle>');
+        }
+      }
+
+      if (hour % 3 === 0) {
+        svg.push('<text x="' + (padL + hour * step + step / 2) + '" y="' + (H - 12) +
+          '" text-anchor="middle" font-size="10" ' +
+          'font-family="IBM Plex Mono, monospace" fill="#6e7681">' +
+          String(hour).padStart(2, '0') + '</text>');
+      }
+    }
+
+    svg.push('<text x="' + padL + '" y="' + (H - 1) + '" font-size="10" ' +
+      'font-family="IBM Plex Sans, sans-serif" fill="#6e7681">hour of day, ' +
+      escapeHtml((routineData && routineData.coverage && routineData.coverage.timezone) || 'local') +
+      '</text>');
+    // The axis carries two different measures: the bars are a share of days,
+    // the ticks a share of one hour. Saying so beats leaving bare numbers.
+    svg.push('<text x="8" y="' + (padT + plotH / 2) + '" font-size="10" ' +
+      'font-family="IBM Plex Sans, sans-serif" fill="#6e7681" ' +
+      'transform="rotate(-90 8 ' + (padT + plotH / 2) + ')" text-anchor="middle">' +
+      '% of days / of hour</text>');
+    svg.push('</svg>');
+
+    $('chart').innerHTML = svg.join('');
+    drawTable(data, byHour, today, nowHour);
+  }
+
+  function drawTable(data, byHour, today, nowHour) {
+    var rows = ['<table><thead><tr><th>hour</th><th>normally</th>' +
+      '<th>days seen</th><th>today</th></tr></thead><tbody>'];
+    for (var hour = 0; hour < 24; hour++) {
+      var pattern = byHour[hour];
+      if (!pattern) continue;
+      var todayCell = (nowHour != null && hour <= nowHour)
+        ? Math.round((today[hour] || 0) * 100) + '%'
+        : '—';
+      rows.push('<tr><td>' + String(hour).padStart(2, '0') + ':00</td>' +
+        '<td>' + Math.round(pattern.probability * 100) + '%</td>' +
+        '<td>' + pattern.samples + (pattern.reliable ? '' : ' !') + '</td>' +
+        '<td>' + todayCell + '</td></tr>');
+    }
+    rows.push('</tbody></table>');
+    $('chart-table').innerHTML = rows.join('');
+  }
+
+  // ---- anomalies ----
+
+  function loadAnomalies() {
+    api('/anomalies?limit=25').then(function (r) { return r.json(); }).then(function (data) {
+      var list = data.anomalies || [];
+      $('anomaly-meta').textContent = list.length
+        ? list.length + (list.length === 1 ? ' event' : ' events') : '';
+
+      if (!list.length) {
+        $('anomalies').innerHTML = '<div class="anomaly-empty">Nothing yet. ' +
+          'A deviation is only raised once the system has watched an item ' +
+          'enough times to know when it is normally there.</div>';
+        return;
+      }
+
+      $('anomalies').innerHTML = list.map(function (a) {
+        var why = 'expected ' + Math.round(a.expected * 100) + '% · ' +
+          a.samples + ' observed day-hours';
+        return '<div class="anomaly">' +
+          '<span class="anomaly-time">' + clockOf(a.timestamp) + '</span>' +
+          '<span><span class="anomaly-msg">' + escapeHtml(a.message) + '</span>' +
+          '<span class="anomaly-why">' + escapeHtml(why) + '</span></span></div>';
+      }).join('');
+    }).catch(function () {});
   }
 
   // ---- boot ----

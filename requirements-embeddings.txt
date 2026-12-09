@@ -1,0 +1,21 @@
+# Optional: the Hugging Face intent-classification layer.
+#
+#   pip install -r requirements-embeddings.txt
+#
+# Everything works without this. The keyword layer answers the questions it
+# recognises, and the system reports which layer understood each question, so
+# nothing silently degrades. Installing it adds a second layer that handles
+# phrasings no keyword pattern anticipated.
+#
+# It is kept out of requirements.txt because it pulls torch in: several
+# hundred megabytes on a laptop, where the rest of the project installs in
+# under a minute. On the Jetson, torch is already in the base image, so the
+# only new download is the model itself at about 90MB.
+#
+# The model is sentence-transformers/all-MiniLM-L6-v2, fetched from Hugging
+# Face on first use and cached in ~/.cache/huggingface afterwards. The first
+# question asked is therefore slower than the rest; everything after is a few
+# milliseconds. If the download fails, the service logs it once and falls
+# back to keywords rather than failing the request.
+
+sentence-transformers==3.3.1

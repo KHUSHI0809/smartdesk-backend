@@ -58,23 +58,72 @@ class Understanding:
 
 # ---- keyword layer ---------------------------------------------------
 
+# Order matters. The more specific intents are tested first, because the
+# phrasings overlap: "how long ago did I have my keys" asks when they were
+# last here, while "how long did I have my keys out" asks about a duration,
+# and a looser presence pattern tested first would swallow both.
 _PATTERNS = [
     (Intent.LAST_SEEN, 0.92, re.compile(
-        r"\b(last (saw|seen|have|had)|when did i (last )?(see|have|leave)|"
-        r"where (is|are|did i leave)|still (there|on the desk))\b")),
+        r"\b(?:"
+        r"when did i (?:last )?(?:see|have|use|leave)"
+        r"|when (?:was|were)\b[^?]*\blast"
+        r"|last (?:saw|seen|time)"
+        r"|how long ago"
+        r"|where(?:'s| is| are| did i (?:leave|put))"
+        r"|whereabouts"
+        r"|(?:has|have) (?:anyone|you) seen"
+        r"|(?:can'?t|cannot|can not) find"
+        r"|still (?:there|here|on the desk)"
+        r"|(?:is|are) (?:my|the) [\w -]{2,30}?(?:on the desk|here|there)"
+        r"|did i leave [\w -]{2,30}? out"
+        r")\b")),
+
+    # Before presence, because "how many times" and "how often" would
+    # otherwise read as questions about duration.
     (Intent.MISSING_FREQUENCY, 0.9, re.compile(
-        r"\b(how (often|many times)|how frequently|do i (often|usually) (forget|leave)|"
-        r"forget.*(often|usually)|times.*forg)\b")),
+        r"\b(?:"
+        r"how (?:often|many times|frequently)"
+        r"|(?:number|count) of times"
+        r"|(?:usually|always|often) (?:forget|forgetting|leave|leaving)"
+        r"|(?:forget|forgetting|leave|leaving|walk(?:ed|ing)? off|left)\b[^?]*\bbehind"
+        r"|walk(?:ed|ing)? off without"
+        r"|went missing|go missing|goes missing"
+        r"|(?:do|does|did|am|is) i?\b[^?]*\bforget"
+        r"|forget[\w -]* a lot"
+        r")\b")),
+
     # clutter\w* so "cluttered" matches, which \bclutter\b would not.
     (Intent.CLUTTER_SUMMARY, 0.9, re.compile(
-        r"\b(clutter\w*|messy|tidy|how (messy|busy|full)|"
-        r"how many (things|objects|items))\b")),
+        r"\b(?:"
+        r"clutter\w*"
+        r"|messy|a mess|been a mess|tidy|untidy"
+        r"|how (?:messy|busy|full|tidy)"
+        r"|how many (?:things|objects|items)"
+        r"|average number of (?:objects|things|items)"
+        r"|(?:number|amount) of (?:objects|things|stuff)"
+        r")\b")),
+
     (Intent.UNUSUAL_TODAY, 0.9, re.compile(
-        r"\b(unusual|anything (odd|strange|different|wrong)|out of the ordinary|"
-        r"normal today|anomal)\b")),
+        r"\b(?:"
+        r"unusual|anomal\w*"
+        r"|anything (?:odd|strange|different|wrong|unusual|out)"
+        r"|out of the ordinary"
+        r"|(?:look|looks|looking|seem|seems) (?:normal|strange|odd|different|off)"
+        r"|what(?:'s| is) different"
+        r"|is everything (?:ok|okay|normal|fine|where)"
+        r"|everything where it should be"
+        r"|spot anything"
+        r")\b")),
+
+    # Last, as the broadest of the five.
     (Intent.PRESENCE_OVER_PERIOD, 0.85, re.compile(
-        r"\b(was|were|has|have).*(on (the|my) desk|there|present)\b|"
-        r"\b(how long|how much time)\b")),
+        r"\b(?:"
+        r"how (?:long|much time|many hours)"
+        r"|(?:was|were|has|have)\b[^?]*\b(?:on (?:the|my) desk|around|here|out|present)"
+        r"|time [\w -]{2,30}? spent"
+        r"|did i have\b[^?]*\b(?:out|up|here)"
+        r"|at all (?:today|yesterday|this week|last week)"
+        r")\b")),
 ]
 
 _PERIODS = [
@@ -100,20 +149,51 @@ def _extract_period(text: str) -> Optional[int]:
     return None
 
 
+def _words(item: str) -> List[str]:
+    """Split a class name into usable words: 'Lecture-notes' -> ['lecture', 'notes']."""
+    return [w for w in re.split(r"[\s_-]+", item.lower()) if w]
+
+
 def _extract_item(text: str, known_items: Sequence[str]) -> Optional[str]:
     """
-    Match against the items the system has actually observed, longest first so
-    "Mobile phone" wins over "phone" when both are known.
+    Match against the items the system has actually observed.
+
+    Three passes, most specific first, so "Mobile phone" beats "phone" when
+    both could match and a user who types "notes" still reaches
+    "Lecture-notes".
     """
     lowered = text.lower()
-    for item in sorted(known_items, key=len, reverse=True):
+    ordered = sorted(known_items, key=len, reverse=True)
+
+    # 1. The whole class name, as written.
+    for item in ordered:
         if item.lower() in lowered:
             return item
-    # Try the last word of multi-word class names: "phone" -> "Mobile phone".
-    for item in sorted(known_items, key=len, reverse=True):
-        tail = item.lower().split()[-1]
-        if len(tail) > 3 and re.search(rf"\b{re.escape(tail)}s?\b", lowered):
+
+    # 2. The class name with its separators relaxed: "lecture notes".
+    for item in ordered:
+        words = _words(item)
+        if len(words) > 1 and re.search(
+            r"\b" + r"[\s_-]+".join(re.escape(w) for w in words) + r"s?\b", lowered
+        ):
             return item
+
+    # 3. Any distinctive single word from it, plural tolerated.
+    #    Short words are skipped: "pen" inside "open" would be a false match,
+    #    which the word boundary handles, but "bag" inside "bags" is wanted.
+    for item in ordered:
+        for word in _words(item):
+            if len(word) < 4:
+                continue
+            if re.search(rf"\b{re.escape(word)}e?s?\b", lowered):
+                return item
+
+    # 4. Short names last, so they cannot pre-empt a longer match above.
+    for item in ordered:
+        for word in _words(item):
+            if len(word) >= 3 and re.search(rf"\b{re.escape(word)}s?\b", lowered):
+                return item
+
     return None
 
 
@@ -294,22 +374,58 @@ def validate_llm_output(
 # ---- the thing the API calls ----------------------------------------
 
 class QuestionUnderstander:
+    """
+    Three layers, cheapest first, each falling through to the next:
+
+      1. Keywords. Deterministic and instant. A confident match ends it, so
+         the common questions never touch a model at all.
+      2. Embeddings (Hugging Face). Classifies against a fixed set of example
+         phrasings, so it cannot invent an intent. About 90 MB.
+      3. Ollama. A generative model asked for JSON, validated on the way back.
+
+    Layers 2 and 3 are both optional and either can be absent. Whatever is
+    available is used, and if none of them are, the keyword layer still
+    answers the questions it recognises. Nothing in the chain is load-bearing.
+    """
+
     def __init__(
         self,
         client: Optional[OllamaClient] = None,
         keyword_shortcut: float = 0.85,
         use_llm: bool = True,
+        embedder=None,
+        use_embeddings: bool = True,
     ) -> None:
         self.client = client
         self.keyword_shortcut = keyword_shortcut
         self.use_llm = use_llm
+        self.embedder = embedder
+        self.use_embeddings = use_embeddings
 
     def understand(self, text: str, known_items: Sequence[str]) -> Understanding:
         keywords = classify_by_keywords(text, known_items)
 
-        # Confident keyword match: skip the model entirely.
+        # Confident keyword match: skip every model entirely.
         if keywords.intent is not None and keywords.confidence >= self.keyword_shortcut:
             return keywords
+
+        # Embeddings next: cheaper than the generative model, and it picks
+        # from a fixed list rather than producing a string to validate.
+        if self.use_embeddings and self.embedder is not None:
+            intent, score = self.embedder.classify(text)
+            if intent is not None:
+                understood = Understanding(
+                    intent=intent,
+                    item=keywords.item,
+                    period_days=keywords.period_days,
+                    confidence=float(score),
+                    source="embeddings",
+                )
+                if intent in NEEDS_ITEM and understood.item is None:
+                    understood.confidence = min(understood.confidence, 0.4)
+                # Only accept it if it beats what keywords managed.
+                if understood.confidence > keywords.confidence:
+                    return understood
 
         if not self.use_llm or self.client is None:
             return keywords

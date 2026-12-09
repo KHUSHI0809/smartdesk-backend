@@ -11,13 +11,14 @@ Interactive docs are at http://<jetson-ip>:8000/docs once it is running.
 from __future__ import annotations
 
 import logging
+import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -28,6 +29,8 @@ from .config import settings
 from .database import Database
 from .detector import Detector
 from .deviation import DeviationDetector
+from .digest import DigestBuilder
+from .embeddings import EmbeddingClassifier
 from .intervals import IntervalTracker
 from .notifier import EmailNotifier
 from .nlu import OllamaClient, QuestionUnderstander, clarification
@@ -108,13 +111,27 @@ ollama = OllamaClient(
     timeout=settings.ollama_timeout,
 )
 
+embedder = EmbeddingClassifier(
+    model_name=settings.embeddings_model,
+    threshold=settings.embeddings_threshold,
+)
+
 understander = QuestionUnderstander(
     client=ollama,
     keyword_shortcut=settings.keyword_shortcut_confidence,
     use_llm=settings.llm_enabled,
+    embedder=embedder,
+    use_embeddings=settings.embeddings_enabled,
 )
 
 catalog = QueryCatalog(database=database, routine_model=routines)
+
+digest_builder = DigestBuilder(
+    database=database,
+    routine_model=routines,
+    catalog=catalog,
+    essential_items=settings.essential_items,
+)
 
 pipeline = Pipeline(
     settings=settings,
@@ -215,7 +232,7 @@ def status() -> Dict[str, Any]:
 
 @app.get("/frame", tags=["detection"])
 def frame() -> Response:
-    """Most recent annotated frame as JPEG."""
+    """Most recent annotated frame as a single JPEG."""
     jpeg = pipeline.latest_jpeg()
     if jpeg is None:
         raise HTTPException(
@@ -223,6 +240,43 @@ def frame() -> Response:
             detail="No frame available yet. Is the camera running? Check /health.",
         )
     return Response(content=jpeg, media_type="image/jpeg")
+
+
+@app.get("/stream", tags=["detection"])
+def stream() -> StreamingResponse:
+    """
+    The annotated feed as MJPEG.
+
+    Project 1's dashboard fetched /frame on a timer, which meant a new HTTP
+    request and a new TCP round trip for every frame and a visible stutter.
+    One multipart response the browser keeps open is smoother and cheaper,
+    and an <img> can point straight at it with no JavaScript.
+
+    The generator yields whatever the pipeline last produced rather than
+    waiting on it, so a slow client falls behind on frames instead of
+    holding up inference.
+    """
+    boundary = "smartdeskframe"
+
+    def frames():
+        last: Optional[bytes] = None
+        while True:
+            jpeg = pipeline.latest_jpeg()
+            if jpeg is not None and jpeg is not last:
+                last = jpeg
+                yield (
+                    b"--" + boundary.encode() + b"\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    b"Content-Length: " + str(len(jpeg)).encode() + b"\r\n\r\n"
+                    + jpeg + b"\r\n"
+                )
+            time.sleep(max(0.05, settings.inference_interval / 2))
+
+    return StreamingResponse(
+        frames(),
+        media_type=f"multipart/x-mixed-replace; boundary={boundary}",
+        headers={"Cache-Control": "no-store", "Connection": "close"},
+    )
 
 
 @app.post("/analyze", tags=["detection"])
@@ -434,20 +488,70 @@ def intervals(item: str, days: int = Query(default=7, ge=1, le=365)) -> Dict[str
     }
 
 
+@app.get("/digest", tags=["routine"])
+def digest() -> Dict[str, Any]:
+    """
+    A short summary of the day, assembled from the routine model and the
+    query catalog rather than from a separate analysis, so it can never
+    disagree with what /ask says about the same day.
+    """
+    digest_builder.essential_items = settings.essential_items
+    return digest_builder.build()
+
+
 @app.get("/llm/status", tags=["system"])
 def llm_status() -> Dict[str, Any]:
-    """Whether the language model is reachable, and what happens if not."""
+    """
+    Which of the three understanding layers are live, and what happens when
+    each is not. Nothing here is load-bearing; the keyword layer alone still
+    answers the questions it recognises.
+    """
     reachable = ollama.available() if settings.llm_enabled else False
     return {
-        "enabled": settings.llm_enabled,
-        "reachable": reachable,
-        "host": settings.ollama_host,
-        "model": settings.ollama_model,
-        "last_error": ollama.last_error,
+        "layers": [
+            {
+                "name": "keywords",
+                "always_available": True,
+                "role": "Deterministic. A confident match skips both models.",
+            },
+            {
+                "name": "embeddings",
+                "enabled": settings.embeddings_enabled,
+                "role": "Classifies against fixed example phrasings, so it "
+                        "cannot invent an intent.",
+                **embedder.status(),
+            },
+            {
+                "name": "generative",
+                "enabled": settings.llm_enabled,
+                "reachable": reachable,
+                "host": settings.ollama_host,
+                "model": settings.ollama_model,
+                "last_error": ollama.last_error,
+                "role": "Last resort for classification, and rewording answers.",
+            },
+        ],
+        "phrasing": "model" if settings.llm_phrasing and reachable else "template",
         "fallback": (
-            "Keyword matching and templated answers are used when the model "
-            "is unavailable, so recall keeps working."
+            "Answers are templated from the query result first and only then "
+            "reworded, so an unavailable model costs natural phrasing, never "
+            "correctness."
         ),
+    }
+
+
+@app.post("/embeddings/explain", tags=["recall"])
+def explain_embedding(request: AskRequest) -> Dict[str, Any]:
+    """
+    The example phrasings a question matched against, with scores.
+
+    A generative classifier cannot tell you why it chose an intent. This can,
+    which makes a wrong classification debuggable rather than mysterious.
+    """
+    return {
+        "question": request.question,
+        "status": embedder.status(),
+        "nearest": embedder.explain(request.question),
     }
 
 

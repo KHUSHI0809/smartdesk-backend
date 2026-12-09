@@ -178,6 +178,23 @@ class Settings:
         default_factory=lambda: _env_float("SMARTDESK_DEVIATION_CHECK_INTERVAL", 300.0)
     )
 
+    # ---- project 2: embedding classifier (Hugging Face) --------------
+    # Intent classification by sentence embedding rather than by asking a
+    # generative model for JSON. About 90MB against several GB, and it picks
+    # from a fixed set of intents so it cannot invent one.
+    embeddings_enabled: bool = field(
+        default_factory=lambda: _env_bool("SMARTDESK_EMBEDDINGS_ENABLED", True)
+    )
+    embeddings_model: str = field(
+        default_factory=lambda: _env_str(
+            "SMARTDESK_EMBEDDINGS_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
+        )
+    )
+    # Cosine similarity below this is treated as no match.
+    embeddings_threshold: float = field(
+        default_factory=lambda: _env_float("SMARTDESK_EMBEDDINGS_THRESHOLD", 0.45)
+    )
+
     # ---- project 2: language model -----------------------------------
     # Ollama runs on the Jetson host, not in this container, so the container
     # needs host networking (--network host) for localhost to resolve to it.
@@ -240,6 +257,8 @@ class Settings:
             "deviation_min_probability": self.deviation_min_probability,
             "llm_enabled": self.llm_enabled,
             "ollama_model": self.ollama_model,
+            "embeddings_enabled": self.embeddings_enabled,
+            "embeddings_model": self.embeddings_model,
             "intent_confidence_threshold": self.intent_confidence_threshold,
             "llm_phrasing": self.llm_phrasing,
         }
