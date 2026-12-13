@@ -15,11 +15,16 @@ SmartDesk watches a desk through a camera on a Jetson Orin and turns what it see
 → Your keys were last on the desk 1d 5h ago, after sitting there for 19 minutes.
 ```
 
+| Monitor · what is on the desk now | Memory · what the desk has been doing |
+| --- | --- |
+| ![The Monitor view: live annotated camera feed, a green CLEAR verdict panel, essential item states, and a decision log with the evidence behind each entry.](docs/img/dashboard-monitor.png) | ![The Memory view: a question answered in plain English with the understanding layer and confidence shown beneath it, a per-item summary for today, and a chart of normal hours with today marked over it.](docs/img/dashboard-memory.png) |
+
 ---
 
 ## Contents
 
 - [What it does](#what-it-does)
+- [Figures](#figures)
 - [Architecture](#architecture)
 - [Decision logic](#decision-logic)
 - [Recall and routine learning](#recall-and-routine-learning)
@@ -45,6 +50,47 @@ A USB camera mounted on the Jetson Orin case points down at a desk. The backend 
 2. **Missing essential item.** The user marks classes such as `Keys`, `Mobile phone`, and `Wallet` as essential. When one of them was established on the desk and then disappears for several consecutive frames, the system raises an alert and can send an email.
 
 Both decisions are exposed over a REST API, logged to SQLite, and drawn onto the annotated video frame.
+
+---
+
+## Figures
+
+Six visuals, all generated from the repository rather than drawn by hand.
+
+| Figure | What it shows |
+| --- | --- |
+| [`dashboard-monitor.png`](docs/img/dashboard-monitor.png) | The Monitor view running: live feed, verdict, essential-item states, decision log |
+| [`dashboard-memory.png`](docs/img/dashboard-memory.png) | The Memory view: a question answered, today's summary, the routine chart |
+| [`intervals.png`](docs/img/intervals.png) | One day stored as presence intervals, which is the shape Project 2 reasons over |
+| [`routine.png`](docs/img/routine.png) | The routine model itself: hourly presence probability per item |
+| [`coverage.png`](docs/img/coverage.png) | Which hours have enough observed days to be judged, and which are left alone |
+| [`latency.png`](docs/img/latency.png) | End-to-end query latency against the four-second target |
+
+The four plots are produced by `scripts/make_readme_plots.py`, which reads a
+SmartDesk database and runs the real `RoutineModel` and `QueryCatalog` over it.
+No value in any figure is hard-coded.
+
+**What the committed figures are drawn from.** The plots in this README come
+from the seeded development history in `data/readme.db`, not from a logged
+desk, because the Jetson has not yet run continuously for long enough to
+produce weeks of real observations. Every figure is stamped along its bottom
+edge with the database it came from, how many days it spans and how many hours
+were observed, so a plot cannot be read as claiming more than its data
+supports. The analysis is real; the desk behind it is synthetic.
+
+Regenerating them against real history is one command:
+
+```bash
+# seeded history, what is committed here
+python3 scripts/seed_history.py --days 21 --db data/readme.db
+SMARTDESK_INFERENCE_INTERVAL=60.0 python3 scripts/make_readme_plots.py --db data/readme.db
+
+# real history, once the Jetson has been logging
+python3 scripts/make_readme_plots.py --db data/smartdesk.db
+```
+
+The stamp on each figure changes with it, so the provenance line always
+describes the data actually plotted.
 
 ---
 
@@ -127,13 +173,19 @@ Project 1 logged one row per inference pass. That is the right record of what th
 
 Project 2 adds **presence intervals**, one row per continuous stretch an item was on the desk. A day that produced 400,000 frame rows produces perhaps thirty intervals, and the recall questions read straight off them.
 
+![One day of presence intervals: nine items as horizontal bars across a 24-hour axis, 48 rows in total for the day.](docs/img/intervals.png)
+
 Intervals are debounced separately from the essential-item rule, because they cover all 22 classes and the detector flickers. An item must be seen for three consecutive frames before an interval opens and missed for five before it closes, and the interval is back-dated to when the item was actually first and last seen rather than to when the streak completed.
 
 ### The routine model
 
 For each item and each hour of the day, the model estimates how often that item is on the desk. Three things it gets right that a naive version would not:
 
+![Hourly presence probability for four items across 24 hours, with the hours that had too little camera coverage shaded out.](docs/img/routine.png)
+
 **Downtime is not absence.** An hour the Jetson spent switched off is missing data. Counting it as an empty desk would teach the model that your laptop disappears whenever you unplug the device. Coverage comes from the frame log, and an hour below the coverage floor is excluded from both numerator and denominator.
+
+![Days observed at each hour of the day, with a five-day minimum marked. Hours below it are drawn in grey and get no probability.](docs/img/coverage.png)
 
 **Coverage uses both count and span.** How many frames an hour holds says whether it was sampled enough to mean anything; how far apart the first and last are says how much of the hour those samples cover. Using the count alone breaks whenever the real capture rate differs from the configured one.
 
@@ -198,6 +250,8 @@ The coverage condition is what stops every alert firing at once after a reboot. 
 ```bash
 python3 scripts/evaluate.py --db data/dev.db --timezone America/New_York
 ```
+
+![End-to-end latency of the five queries on a log scale, the slowest at 1.45 milliseconds against a 4,000 millisecond target.](docs/img/latency.png)
 
 Four measurements, reported separately because they fail for different reasons:
 
